@@ -482,10 +482,24 @@ describe("PostgreSQL identity and access demonstration", () => {
       .send({});
     expect(response.status).toBe(201);
     expect((await request(app.getHttpServer()).get("/api/me").set("Cookie", supportCookie)).status).toBe(401);
+    // Containment also refuses a new provider session with the correct
+    // password, answering exactly like a wrong password.
+    const support = fixtures.actors.support!;
+    const { authUserId } = await prisma.userAccount.findUniqueOrThrow({ where: { id: support.accountId } });
+    for (const password of [support.password, `${support.password}-wrong`]) {
+      const attempt = await request(app.getHttpServer()).post("/api/auth/sign-in/email")
+        .set("Origin", "http://localhost:3000").send({ email: support.email, password });
+      expect(attempt.status).toBe(401);
+      expect(attempt.body.code).toBe("INVALID_EMAIL_OR_PASSWORD");
+      expect(attempt.headers["set-cookie"] ?? []).toHaveLength(0);
+    }
+    expect(await prisma.authSession.count({ where: { userId: authUserId } })).toBe(0);
     await prisma.userAccount.update({
       where: { id: fixtures.actors.support!.accountId },
       data: { status: "ACTIVE", disabledAt: null },
     });
+    expect((await request(app.getHttpServer()).post("/api/auth/sign-in/email")
+      .set("Origin", "http://localhost:3000").send({ email: support.email, password: support.password })).status).toBe(200);
   });
 
   it("stores useful denials without credentials or case content", async () => {

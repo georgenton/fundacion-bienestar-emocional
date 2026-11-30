@@ -146,6 +146,8 @@ FBE-013 a FBE-015 quedaron verificados en staging sintético, incluido un dispar
 
 La [auditoría posterior del bloque 4](20_auditoria_bloque_4.md) identifica y corrige tres casos adicionales de recordatorios, acceso a video y trazabilidad financiera. Su presencia en staging se comprueba por la versión promovida, separadamente de la integración en GitHub. El [siguiente encargo](../prompts/09_cierre_verificacion_y_preparacion_piloto.md) prepara el cierre de verificación y la revisión institucional de FBE-020.
 
+**30 de noviembre de 2026.** Las tres correcciones están desplegadas en staging con `618644abe0a17d3c54229b10a810c425f7c6dfbb` y verificadas por HTTPS, con el timer real del despachador ([docs/21](21_cierre_verificacion_staging.md)). FBE-016 sigue **parcialmente verificado**: no hay cuentas anfitrionas autorizadas por FBE, participantes de prueba ni teléfono físico, y la modalidad online sigue pendiente de aprobación para uso real. El guion del ensayo con el proveedor está en [docs/23](23_guiones_video_y_operacion.md).
+
 ## Bloque 5 — Operación y apertura controlada del piloto
 
 **Objetivo:** comprobar que la plataforma puede operarse, recuperarse y mantenerse en el entorno previsto.
@@ -175,6 +177,13 @@ Realizar revisión funcional con David y las personas responsables; revisión t�
 **Aceptación:** completar registro, consentimiento, cita, pago parcial, atención, nota, corrección y cierre con datos sintéticos. Resolver hallazgos críticos de acceso, integridad y recuperación. Documentar responsables, servicios habilitados, excepciones conocidas y forma de detener el piloto. Las modalidades no verificadas permanecen deshabilitadas para autorreserva.
 
 **Salida del bloque:** evidencia suficiente para una decisión humana informada de apertura. La finalización técnica por sí sola no acredita autorización clínica, contractual o normativa.
+
+### Estado verificable del bloque 5 — 30 de noviembre de 2026
+
+- **FBE-017:** versión activa, separación de roles de base, almacenamiento privado, seed deshabilitado, capacidad y retorno a la entrega anterior registrados para `618644a` ([docs/21](21_cierre_verificacion_staging.md)). El host sigue siendo compartido; la decisión de un host dedicado para datos reales está pendiente.
+- **FBE-018:** se restauró en un entorno aislado una copia **operativa** descargada de R2, con la clave de custodia y la configuración recuperadas de su paquete cifrado. Se midieron antigüedad y tiempo hasta la comprobación funcional ([docs/21 §3](21_cierre_verificacion_staging.md)). Los objetivos RPO/RTO siguen siendo propuestas sin aceptar.
+- **FBE-019:** los cuatro incidentes se ejecutaron con identidades ficticias en staging; los guiones y responsables por función están en [docs/23](23_guiones_video_y_operacion.md). Ninguna persona institucional ha aceptado todavía esas funciones.
+- **FBE-020:** **preparado para revisión**, no autorizado. Recorrido, matriz de salida y decisiones por responsable en [docs/22](22_matriz_salida_piloto.md).
 
 ## Expansiones posteriores
 
