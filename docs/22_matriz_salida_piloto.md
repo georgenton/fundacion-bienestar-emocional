@@ -1,6 +1,6 @@
 # Matriz de salida del piloto y revisión con David (FBE-020)
 
-**Estado: preparado para revisión institucional.** Fecha: 30 de noviembre de 2026. Versión técnica revisada: `618644abe0a17d3c54229b10a810c425f7c6dfbb`, desplegada en staging sintético ([evidencia](21_cierre_verificacion_staging.md)).
+**Estado: preparado para revisión institucional.** Fecha: 30 de noviembre de 2026. Versión técnica desplegada en staging sintético al cerrar: `340b839020342e3b673fac4931250af376a6555f`. Las correcciones auditadas se verificaron sobre `618644a`, y `340b839` añade el bloqueo de sesión de cuentas desactivadas ([evidencia](21_cierre_verificacion_staging.md)).
 
 Este documento **no abre el piloto**. No existe todavía ninguna aceptación humana registrada. La decisión de atender personas reales, cobrar dinero real o abrir producción corresponde a David Jaramillo y a los responsables institucionales. Aprobar CI, desplegar una imagen o completar esta matriz no sustituye esa decisión.
 
@@ -34,7 +34,7 @@ Estados: **Comprobado** (evidencia técnica en la versión indicada) · **Pendie
 
 | Criterio | Evidencia y versión | Estado observado | Responsable por función | Decisión pendiente |
 |---|---|---|---|---|
-| Recorrido integral sintético | [docs/21 §4](21_cierre_verificacion_staging.md) · `618644a` en staging | **Comprobado** en staging sintético | Operación técnica (ejecuta); dirección (observa) | Que David lo recorra y confirme que representa la atención real. |
+| Recorrido integral sintético | [docs/21 §4 y §9](21_cierre_verificacion_staging.md) · `618644a` y `340b839` en staging | **Comprobado** en staging sintético | Operación técnica (ejecuta); dirección (observa) | Que David lo recorra y confirme que representa la atención real. |
 | Acceso a caso ajeno denegado | CI `46072913240`; [docs/21 §2 y §4](21_cierre_verificacion_staging.md) | **Comprobado** | Equipo técnico; revisión independiente | Ninguna técnica. |
 | Notas inmutables, adendas, pasante sin autovalidación | Integración + staging `618644a` | **Comprobado** | Dirección clínica valida el proceso | Plantillas reales de historia y evolución por disciplina. |
 | Doble reserva, pagos duplicados, idempotencia | Integración PostgreSQL; ejercicio de pago en [docs/21 §5](21_cierre_verificacion_staging.md) | **Comprobado** | Finanzas; equipo técnico | Ninguna técnica. |
@@ -44,7 +44,7 @@ Estados: **Comprobado** (evidencia técnica en la versión indicada) · **Pendie
 | Atribuciones profesionales y prácticas | [ADR 0004](adr/0004_expediente_practicas_y_adjuntos.md) | **Pendiente de decisión** | Dirección clínica; coordinación académica | Convenios, supervisores, tareas permitidas por nivel. La participación clínica de pasantes sigue en simulación. |
 | Textos de consentimiento y avisos | Plantillas sintéticas en staging | **Pendiente de decisión** | Dirección clínica con asesoría jurídica | Redactar y aprobar textos definitivos. Los actuales son de prueba. |
 | Condiciones económicas | [ADR 0005](adr/0005_economia_portal_y_video_sinteticos.md) | **Pendiente de decisión** | Dirección administrativa; contador | Tarifas, becas, devoluciones, porcentaje de liquidación (el 70 % es de prueba) y entidad emisora del comprobante tributario. |
-| Recuperación de acceso | [docs/09](09_recuperacion_de_acceso.md); ejercicio en [docs/21 §5](21_cierre_verificacion_staging.md) | **Pendiente de prueba y de decisión**: contención comprobada | Administración operativa; dirección | Transporte de correo de recuperación (no configurado en staging, a propósito) y procedimiento humano para pérdida de todos los factores. |
+| Recuperación de acceso | [docs/09](09_recuperacion_de_acceso.md); ejercicio en [docs/21 §5 y §8](21_cierre_verificacion_staging.md) | **Pendiente de prueba y de decisión**: contención comprobada, incluido el rechazo de sesiones nuevas desde `340b839` | Administración operativa; dirección | Transporte de correo de recuperación (no configurado en staging, a propósito) y procedimiento humano para pérdida de todos los factores. |
 | Conservación y entrega de información | Solicitud de información en [docs/21 §5](21_cierre_verificacion_staging.md) | **Comprobado** el flujo; **pendiente de decisión** la conservación | Responsable clínico; asesoría de datos | Plazos de conservación por documento; plazos de respuesta a solicitudes. |
 | Horario y canal atendidos | [docs/23 §2](23_guiones_video_y_operacion.md) | **Pendiente de decisión** | Dirección | Quién atiende, en qué horario y por qué canal. El portal no promete respuesta inmediata. |
 | Operación: versión, despliegue, retorno | [docs/21 §1 y §7](21_cierre_verificacion_staging.md); [docs/10](10_devops_y_despliegue.md) | **Comprobado** en staging | Operación técnica | Host compartido o dedicado para datos reales (DEC-03). |

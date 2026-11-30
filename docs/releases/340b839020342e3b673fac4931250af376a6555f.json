@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "source_repository": "georgenton/fundacion-bienestar-emocional",
+  "source_sha": "340b839020342e3b673fac4931250af376a6555f",
+  "workflow_run_id": "46471253862",
+  "workflow_run_attempt": "1",
+  "created_at": "2026-11-30T17:22:22.054Z",
+  "platform": "linux/amd64",
+  "public_api_origin": "https://fbe-api-staging.syntavera.dev",
+  "images": {
+    "api": "ghcr.io/georgenton/fundacion-bienestar-emocional-api@sha256:6bb98559e4242552f7275c546f60042f34d0369d1b086016ab79636cb67e5edb",
+    "migrate": "ghcr.io/georgenton/fundacion-bienestar-emocional-migrate@sha256:d21e7d95ce2f0d4cfe3d6dc65f3ad9d7fcc327a8a170cf051fb734ad24c6f7cb",
+    "web": "ghcr.io/georgenton/fundacion-bienestar-emocional-web@sha256:08b1513af773dc3b38b97e5d39b4cce767b4e1f0d0936d68347d964bbcce6777"
+  },
+  "verification": {
+    "source_ci": "passed",
+    "image_smoke": "passed"
+  }
+}

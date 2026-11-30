@@ -114,7 +114,7 @@ La fecha de control del emisor, `FBE_R2_BUDGET_REVIEW_UNTIL`, sigue en `2026-12-
 
 ## 7. Retorno y detención
 
-**Volver a la versión anterior compatible.** `ea39fc84…` usa el mismo esquema de seis migraciones. Bajo el bloqueo `/var/lib/fbe-staging-backup/cycle.lock`, restaurar en Coolify las tres variables de imagen con los digests de [releases/ea39fc8….json](releases/ea39fc84a81c5eec4e2dcad8335eee983ba6d741.json), desplegar solo `fbe-staging-app`, verificar digests, salud y migrador, y devolver `/etc/fbe-staging-backup/active-release.json` y los nombres de contenedor en `backup.env`. Las copias de la configuración anterior quedaron en el mismo directorio. No se revierte la base ni se borran volúmenes.
+**Volver a la versión anterior compatible.** La anterior inmediata a la versión final es `618644a` ([manifiesto](releases/618644abe0a17d3c54229b10a810c425f7c6dfbb.json)); antes estaba `ea39fc84…`. Las tres usan el mismo esquema de seis migraciones. Bajo el bloqueo `/var/lib/fbe-staging-backup/cycle.lock`, restaurar en Coolify las tres variables de imagen con los digests del manifiesto elegido, por ejemplo [releases/ea39fc8….json](releases/ea39fc84a81c5eec4e2dcad8335eee983ba6d741.json), desplegar solo `fbe-staging-app`, verificar digests, salud y migrador, y devolver `/etc/fbe-staging-backup/active-release.json` y los nombres de contenedor en `backup.env`. Las copias de la configuración anterior quedaron en el mismo directorio. No se revierte la base ni se borran volúmenes.
 
 **Detener el entorno sin tocar otros proyectos.**
 
@@ -135,4 +135,21 @@ Para la sonda externa, retirar solo el Cron Trigger del Worker `fbe-staging-publ
 
 **Corrección.** Un hook de creación de sesión, ejecutado antes de guardarla, consulta la cuenta de dominio. Si existe y no está `ACTIVE`, aplica la misma regla que el guard de dominio y responde exactamente como una contraseña incorrecta: 401 `INVALID_EMAIL_OR_PASSWORD`. La garantía MFA por sesión no cambia. El hook vive en `auth.ts` y no en `mfa-session-security.ts`, cuyas pruebas unitarias se ejecutan sin base de datos. No hay migración ni dependencias nuevas.
 
-**Verificación.** `access.integration.spec.ts` comprueba ahora, tras desactivar, que la contraseña correcta y una incorrecta reciben la misma respuesta 401, sin cookie y sin crear ninguna sesión, y que al reactivar se puede iniciar sesión de nuevo. Localmente, sobre PostgreSQL 18.7 desechable con Node 24.22.3 y pnpm 10.34.9: lint y TypeScript aprobados, 15/15 unitarias y 36/36 integraciones. La promoción de esta corrección y su comprobación en staging se registran por separado.
+**Verificación.** `access.integration.spec.ts` comprueba ahora, tras desactivar, que la contraseña correcta y una incorrecta reciben la misma respuesta 401, sin cookie y sin crear ninguna sesión, y que al reactivar se puede iniciar sesión de nuevo. Localmente, sobre PostgreSQL 18.7 desechable con Node 24.22.3 y pnpm 10.34.9: lint y TypeScript aprobados, 15/15 unitarias y 36/36 integraciones. El CI de la [PR #31](https://github.com/georgenton/fundacion-bienestar-emocional/pull/31) repitió 15/15 y 36/36.
+
+### Promoción de la corrección
+
+| Paso | Evidencia |
+|---|---|
+| Integración | PR #31 fusionada en `340b839020342e3b673fac4931250af376a6555f`. |
+| CI de `main` | [46471253862](https://github.com/georgenton/fundacion-bienestar-emocional/actions/runs/46471253862): `verify-block-1`, `docker-verify` y `publish-images` aprobados. Manifiesto en [releases/340b839….json](releases/340b839020342e3b673fac4931250af376a6555f.json). |
+| Handoff | [46472742837](https://github.com/georgenton/fundacion-bienestar-emocional/actions/runs/46472742837): mismos tres digests, `handoff_only_not_deployed`. |
+| Antes del cambio | 38,46 GB libres. Respaldo `fbe-staging-20261130T172354Z-lLy2bz6C` verificado en 4 s. La comprobación [`staging-disabled-signin-check.mjs`](../scripts/devops/staging-disabled-signin-check.mjs) **falló como se esperaba** sobre `618644a`: contraseña correcta 200, incorrecta 401. |
+| Promoción | Mismo procedimiento del §1, a las **12:24 de Ecuador**. API, web y migrador con los digests del manifiesto y la revisión `340b839`. API y web `healthy`, migrador con salida 0, 6/6 migraciones. Selectores de respaldo y despachador actualizados bajo el bloqueo; configuración de `618644a` conservada para el retorno. 37,34 GB libres después. |
+| Después del cambio | La misma comprobación **aprobada**: sesión abierta 401; contraseña correcta e incorrecta 401 con el mismo código, sin cookies y sin sesiones. Las cuentas con estado activo y MFA siguen iniciando sesión. Respaldo `fbe-staging-20261130T172546Z-mQiE2Hji` verificado con los selectores nuevos (99 521 bytes, SHA-256 `40900ba5f14c14304aeb0e9051bce0ace0198752aa2d664e8d0cd63a4af4156f`). Monitor del host sano, web 200, salud 200 y casos sin sesión 401. |
+
+**Versión desplegada al cerrar:** `340b839020342e3b673fac4931250af376a6555f`. Incluye las correcciones auditadas verificadas en el §2. La diferencia con `618644a` se limita al hook de sesión, documentación y guiones. Sobre esta versión se volvió a ejecutar el recorrido integral del §4 (ver §9). El retorno compatible es `618644a` (o `ea39fc8`), con el procedimiento del §7 y el mismo esquema.
+
+## 9. Recorrido integral sobre la versión final
+
+El recorrido del §4 se repitió sin cambios sobre `340b839`, entre 17:26:02 y 17:35:11 UTC: **12 de 12 pasos** aprobados, caso `832ee6f0-a9b7-4ef8-8429-50f5c597e625`, 8 cuentas temporales desactivadas al terminar. El despachador volvió a ejecutarse sobre el contenedor final desde las 17:26 UTC. Así, la versión desplegada al cerrar tiene evidencia propia de registro, invitación, consentimiento, cita, pago parcial, beca, acceso a la consulta, asistencia, nota, adenda, aporte supervisado, documento, conclusión con pendientes, liquidación simulada y denegación del caso ajeno.
