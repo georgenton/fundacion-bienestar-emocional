@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
 import { twoFactor } from "better-auth/plugins";
 import { Pool } from "pg";
 import { loadConfig } from "@fbe/config";
@@ -24,7 +25,26 @@ function createAuth(disableSignUp: boolean) {
     database: pool,
     trustedOrigins: [config.webOrigin],
     session: mfaSessionOptions,
-    databaseHooks: mfaDatabaseHooks,
+    databaseHooks: {
+      ...mfaDatabaseHooks,
+      session: {
+        create: {
+          before: async (session) => {
+            // Disabling a domain account removes its sessions; it must also
+            // stop new ones, or the provider's own routes (password, factors,
+            // session management) stay usable under containment. Same rule as
+            // the domain guard, answered like a wrong password so the response
+            // does not confirm the credential.
+            const { rows } = await pool.query<{ status: string }>(
+              'SELECT status FROM "UserAccount" WHERE "authUserId" = $1', [session.userId]);
+            if (rows[0] && rows[0].status !== "ACTIVE") {
+              throw new APIError("UNAUTHORIZED", { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" });
+            }
+            return mfaDatabaseHooks.session.create.before();
+          },
+        },
+      },
+    },
     hooks: mfaAuthHooks,
     // Better Auth otherwise infers this from NODE_ENV. Containers are built
     // with NODE_ENV=production even for the explicit local/test APP_ENV, so

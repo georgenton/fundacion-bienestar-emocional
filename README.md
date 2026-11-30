@@ -108,7 +108,11 @@ Recepción puede registrar una persona sin cuenta, abrir y asignar un caso, rese
 
 Con cuentas sintéticas, coordinación otorga alcance por caso, el paciente acepta un texto de prueba y el profesional abre una atención desde una cita confirmada. La nota validada conserva autoría y se corrige mediante adendas. El pasante trabaja con alcance vigente y supervisor explícito. Los documentos seleccionados se publican por versión y destinatario. Consulte el [recorrido y la evidencia del bloque 3](docs/17_evidencia_bloque_3.md).
 
-La [revisión independiente del bloque 3](docs/18_auditoria_bloque_3.md) corrige la retirada de una aceptación anterior cuando cambia su plantilla y separa la conclusión de la atención de sus pendientes documentales. La [revisión del bloque 4](docs/20_auditoria_bloque_4.md) documenta las regresiones de recordatorios, video y auditoría financiera. El siguiente encargo está en [cierre de verificación y preparación del piloto](prompts/09_cierre_verificacion_y_preparacion_piloto.md); antes de ejecutarlo se contrasta qué código está integrado y qué digests están realmente desplegados.
+La [revisión independiente del bloque 3](docs/18_auditoria_bloque_3.md) corrige la retirada de una aceptación anterior cuando cambia su plantilla y separa la conclusión de la atención de sus pendientes documentales. La [revisión del bloque 4](docs/20_auditoria_bloque_4.md) documenta las regresiones de recordatorios, video y auditoría financiera.
+
+## Cierre de verificación y revisión del piloto
+
+El [cierre del 30 de noviembre](docs/21_cierre_verificacion_staging.md) promueve y verifica en staging las correcciones del bloque 4. Restaura en aislamiento una copia operativa descargada de R2, ejecuta los ejercicios operativos y corrige que una cuenta desactivada pudiera abrir una sesión nueva del proveedor. La [matriz de salida](docs/22_matriz_salida_piloto.md) deja preparada la revisión con David: recorrido, criterios, responsables por función y decisiones pendientes. Los [guiones](docs/23_guiones_video_y_operacion.md) cubren el ensayo real de video, todavía sin cuentas autorizadas, y la respuesta operativa. **El piloto no está abierto**: falta la aceptación institucional.
 
 ## Documentación
 
@@ -129,6 +133,9 @@ La [revisión independiente del bloque 3](docs/18_auditoria_bloque_3.md) corrige
 | `docs/15_operacion_y_recuperacion_staging.md` | Inventario medido, ensayo aislado y procedimiento de respaldo y alertas. |
 | `docs/18_auditoria_bloque_3.md` | Hallazgos, correcciones y límites de la revisión del expediente sintético. |
 | `docs/20_auditoria_bloque_4.md` | Revisión independiente de economía, recordatorios, acceso a video y trazabilidad. |
+| `docs/21_cierre_verificacion_staging.md` | Promoción, correcciones verificadas, restauración operativa, ejercicios y retorno. |
+| `docs/22_matriz_salida_piloto.md` | Recorrido para David y matriz única de salida del piloto. |
+| `docs/23_guiones_video_y_operacion.md` | Ensayo real de video pendiente y guiones de respuesta operativa. |
 | `prompts/08_pagos_portal_y_video.md` | Encargo FBE-013 a FBE-016, con finanzas manuales sintéticas, portal y enlaces externos. |
 | `prompts/09_cierre_verificacion_y_preparacion_piloto.md` | Verificación operativa y preparación de la decisión institucional, conservando el entorno sintético. |
 | `docs/releases/README.md` | Manifiestos de imágenes conservados y procedencia de sus artefactos. |
