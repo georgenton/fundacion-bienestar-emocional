@@ -185,6 +185,8 @@ Realizar revisión funcional con David y las personas responsables; revisión t�
 - **FBE-019:** los cuatro incidentes se ejecutaron con identidades ficticias en staging; los guiones y responsables por función están en [docs/23](23_guiones_video_y_operacion.md). Ninguna persona institucional ha aceptado todavía esas funciones.
 - **FBE-020:** **preparado para revisión**, no autorizado. Recorrido, matriz de salida y decisiones por responsable en [docs/22](22_matriz_salida_piloto.md).
 
+**3 de diciembre de 2026.** Se cotejó la versión operativa `340b839`, su salud y sus tres digests. FBE-018 conserva evidencia de restauración sintética y tiene la continuidad de respaldo suspendida por el vencimiento del control de R2. FBE-016 conserva pendiente el ensayo con el proveedor. La [evidencia de continuidad](21_cierre_verificacion_staging.md#10-continuidad-observada-el-3-de-diciembre-de-2026) y la [matriz única de revisión](22_matriz_salida_piloto.md) registran las dependencias actuales.
+
 ## Expansiones posteriores
 
 Una vez evaluado el piloto, crear tareas separadas para pareja/familia, menores y representación, otras especialidades, pasarelas, facturación, video integrado, talleres e indicadores. Cada expansión conserva permisos por caso, trazabilidad y pruebas de sus riesgos propios. No activar una modalidad únicamente porque la base ya admite varios participantes.

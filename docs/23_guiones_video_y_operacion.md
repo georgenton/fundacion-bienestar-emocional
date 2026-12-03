@@ -19,6 +19,8 @@ Ninguna de esas pruebas abre una reunión. **No acreditan** duración, concurren
 | Participantes de prueba | Ninguno autorizado. | Dos personas de prueba con acuerdo expreso, ninguna paciente real. |
 | Móvil físico | Ninguno. `devicectl` solo lista simuladores; `adb` no detecta dispositivos. | Un teléfono físico (Android o iPhone) con la app de Meet o un navegador compatible. |
 
+**Nueva comprobación del 3 de diciembre.** Meet mostró una sesión personal y el selector accesible no identificó cuentas de FBE. Sigue pendiente conocer el plan efectivo de dos anfitriones autorizados y confirmar participantes de prueba. El inventario de dispositivos mostró dos registros iPhone emparejados, con conexión desconectada y estado `shutdown`, y ningún Android conectado. Sigue pendiente un móvil físico operativo para el ensayo. Se mantienen íntegros V1–V5 y V6 si la fundación incluye participación supervisada. [Requisitos y límites publicados de Meet](https://support.google.com/meet/answer/7317473?hl=es).
+
 El costo adicional autorizado es US$0: el ensayo usa cuentas que FBE ya tenga, no planes nuevos.
 
 ### Guion del ensayo (ejecutable cuando existan los recursos)
@@ -55,7 +57,7 @@ Responsables por función: detecta y prepara Finanzas; aprueba Dirección admini
 ### 2.2 Cuenta comprometida
 
 1. **Contener.** La administración operativa desactiva la cuenta (`POST /api/accounts/:id/disable`). El servidor elimina todas sus sesiones y registra `ACCOUNT_DISABLE` en auditoría.
-2. **Comprobar.** Una sesión abierta antes de la desactivación recibe 401. Un nuevo inicio de sesión no da acceso al dominio.
+2. **Comprobar.** Una sesión abierta antes de la desactivación recibe 401. El nuevo intento con contraseña correcta devuelve el mismo 401 que con contraseña incorrecta y no emite cookie ni crea sesión. Las cuentas activas de personal mantienen la verificación MFA. [Resultado verificado en staging](21_cierre_verificacion_staging.md#8-corrección-una-cuenta-desactivada-no-obtiene-sesión-nueva).
 3. **Recuperar.** En staging el envío de recuperación de contraseña está deshabilitado a propósito (`APP_ENV=production` sin transporte de recuperación). Una persona con cuenta, aunque esté desactivada, no puede recibir otra invitación: el servidor responde conflicto. La reactivación de una cuenta comprometida y la pérdida de todos los factores MFA siguen el procedimiento institucional de [docs/09 §C](09_recuperacion_de_acceso.md), todavía sin aprobar. **No se desactivan controles para conseguir acceso.**
 
 Responsables por función: contiene la administración operativa; verifica identidad la dirección o su delegado; revisa la auditoría la operación técnica; decide notificar a la autoridad el responsable del tratamiento (ver [docs/05 §8](05_privacidad_y_operacion.md)).
