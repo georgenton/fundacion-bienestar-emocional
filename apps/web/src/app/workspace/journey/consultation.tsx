@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { clockLabel, dateLabel, explain, modalities, timezone } from "../../../lib/operations";
+import { ApiError, clockLabel, dateLabel, explain, modalities, timezone } from "../../../lib/operations";
 import type { Requester } from "../common";
 import { Loading, onForm, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
@@ -124,6 +124,9 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         const selected = encounter ?? await request<Encounter>(`${path}/encounters`, { appointmentId: appointment.id });
         draftId.current ??= crypto.randomUUID();
         note = await request<Note>(`${path}/encounters/${selected.id}/notes`, { narrative: text, draftId: draftId.current });
+        // A retry may recover a note edited elsewhere after a lost creation response.
+        // Do not use that unseen revision as permission to overwrite its contents.
+        if (note.version !== 1 && note.narrative !== text) throw new ApiError("RECORD_VERSION_CHANGED", 409);
       }
       if (note.narrative !== text) {
         note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, narrative: text });
@@ -203,7 +206,11 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           <h3>Nota anterior</h3>
           {priorNote ? <>
             <p className="journey-muted">{dateLabel(previous!.occurredAt)} · Nota validada</p>
-            <details><summary>Ver nota anterior</summary><p className="journey-narrative">{priorNote.narrative}</p></details>
+            <details><summary>Ver nota anterior</summary><p className="journey-narrative">{priorNote.narrative}</p>
+              {priorNote.addenda.map(item => <article className="journey-previous" key={item.id}>
+                <h3>Adenda · {dateLabel(item.createdAt)}</h3><p>{item.reason}</p><p className="journey-narrative">{item.narrative}</p>
+              </article>)}
+            </details>
           </> : <p className="journey-muted">No hay una nota validada anterior disponible para este caso.</p>}
         </div>
         <label>Mis apuntes para empezar <small>Temporales. Se eliminan al salir de la atención.</small>
@@ -266,6 +273,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     {confirmClose && <Decision title="Concluir atención" busy={busy} onCancel={() => setConfirmClose(false)}>
       <p>{pending > 0 ? "La atención quedará concluida con documentación pendiente. Podrá retomarla desde Mi jornada o el expediente."
         : "La atención quedará concluida en el expediente."}</p>
+      {!!scratch && <p>Los apuntes de preparación son temporales y se eliminarán al concluir. Puede volver a la nota y revisarlos antes de confirmar.</p>}
       {error && <p className="journey-error" role="alert">{error}</p>}
       <div className="journey-actions">
         <button className="journey-button" type="button" autoFocus disabled={busy} onClick={() => setConfirmClose(false)}>Volver a la nota</button>

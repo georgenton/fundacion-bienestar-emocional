@@ -19,6 +19,7 @@ const localDay = (days) => new Date(Date.now() - 18_000_000 + days * 86_400_000)
 const priorDay = localDay(1);
 const today = localDay(2);
 const priorText = "Nota anterior ficticia. Se acordó retomar el ejercicio de respiración de prueba.";
+const priorCorrection = "Adenda ficticia: el acuerdo corregido es practicar una pausa breve.";
 const initialText = "Borrador sintético. Revisamos los acuerdos de la consulta anterior y practicamos una pausa.";
 const editText = `${initialText} Próxima sesión: revisar el ejercicio ficticio.`;
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -59,6 +60,30 @@ async function capture(page, name) {
   if (!evidence) return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: join(evidence, `${name}.png`), fullPage: true });
+}
+
+async function loseCreationResponse(page, routePattern, afterCommit = async () => {}) {
+  let committed;
+  let failure;
+  const handler = async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    try {
+      const response = await route.fetch();
+      assert.equal(response.status(), 201, "La creación debe confirmarse antes de perder la respuesta");
+      committed = await response.json();
+      await afterCommit(committed);
+    } catch (error) {
+      failure = error;
+    }
+    await route.abort("failed");
+  };
+  await page.route(routePattern, handler);
+  return async () => {
+    await page.unroute(routePattern, handler);
+    if (failure) throw failure;
+    assert(committed, "El corte debe producirse después del commit de la nota");
+    return committed;
+  };
 }
 
 async function checkBrand(page, theme) {
@@ -130,6 +155,9 @@ try {
   const earlier = await call(professional, `${path}/encounters`, { appointmentId: previous.id });
   const antecedent = await call(professional, `${path}/encounters/${earlier.id}/notes`, { narrative: priorText });
   await call(professional, `${path}/notes/${antecedent.id}`, { operation: "VALIDATE", version: antecedent.version });
+  await call(professional, `${path}/notes/${antecedent.id}/addenda`, {
+    reason: "Corrección ficticia del acuerdo", narrative: priorCorrection,
+  });
   await call(professional, `${path}/encounters/${earlier.id}/complete`, {});
   const unseen = await call(professional, `${path}/encounters/${earlier.id}/notes`, { narrative: "Borrador anterior que debe quedar fuera de Preparación." });
   await call(other, path, undefined, 404);
@@ -157,6 +185,7 @@ try {
     await professional.keyboard.press("Enter");
     await professional.getByText("Ver nota anterior", { exact: true }).click();
     await professional.getByText(priorText, { exact: true }).waitFor();
+    await professional.getByText(priorCorrection, { exact: true }).waitFor();
     assert.equal(await professional.getByText(unseen.narrative, { exact: true }).count(), 0);
     await capture(professional, `${theme}-preparacion`);
     await button(professional, "Pasar a la nota").click();
@@ -186,9 +215,18 @@ try {
   await button(professional, "Seguir escribiendo").click();
   assert.equal(await note(professional).inputValue(), initialText);
   await button(professional, "Volver a Mi jornada").click();
+  const creationRoute = new RegExp(`/api/${path}/encounters/[^/]+/notes$`);
+  const firstLostResponse = await loseCreationResponse(professional, creationRoute);
+  await button(professional, "Guardar y salir").click();
+  await professional.getByRole("alert").filter({ hasText: /no fue posible conectar/i }).waitFor();
+  const firstCommitted = await firstLostResponse();
+  assert.equal(await note(professional).inputValue(), initialText);
   await button(professional, "Guardar y salir").click();
   await heading(professional, "Mi jornada").waitFor();
   const stored = (await call(professional, path)).encounters.find(item => item.appointmentId === selected.id);
+  assert.equal(stored.notes.length, 1);
+  assert.equal(stored.notes[0].id, firstCommitted.id);
+  assert.equal(stored.notes[0].version, 1);
   assert.equal(stored.notes[0].narrative, initialText);
   const replay = await call(professional, `${path}/encounters/${stored.id}/notes`, { draftId: stored.notes[0].id, narrative: initialText });
   assert.equal(replay.id, stored.notes[0].id);
@@ -230,7 +268,19 @@ try {
   await call(other, `${path}/notes/${stored.notes[0].id}`, { operation: "EDIT", version: 2, narrative: "Edición no autorizada." }, 404);
 
   phase = "concluir con documentación pendiente, validar y añadir adenda";
+  const scratchText = "Apuntes ficticios que requieren aviso antes de concluir.";
+  await professional.getByRole("tab", { name: "Preparación" }).click();
+  await professional.getByLabel("Mis apuntes para empezar").fill(scratchText);
+  await professional.getByRole("tab", { name: "Nota de la sesión" }).click();
   await button(professional, "Concluir atención").click();
+  await professional.getByRole("dialog").getByText(/apuntes de preparación.*se eliminarán al concluir/i).waitFor();
+  await button(professional, "Volver a la nota").click();
+  assert.equal((await call(professional, path)).encounters.find(item => item.id === stored.id).status, "OPEN");
+  await professional.getByRole("tab", { name: "Preparación" }).click();
+  assert.equal(await professional.getByLabel("Mis apuntes para empezar").inputValue(), scratchText);
+  await professional.getByRole("tab", { name: "Nota de la sesión" }).click();
+  await button(professional, "Concluir atención").click();
+  await professional.getByRole("dialog").getByText(/apuntes de preparación.*se eliminarán al concluir/i).waitFor();
   await button(professional, "Concluir con documentación pendiente").click();
   await heading(professional, "Mi jornada").waitFor();
   await openNote(professional, care.referenceCode);
@@ -258,7 +308,39 @@ try {
   await mobile.getByText(editText, { exact: true }).waitFor();
   assert(await mobile.evaluate(() => document.documentElement.scrollWidth === window.innerWidth));
   await capture(mobile, "movil-nota");
-  console.log("Jornada sintética verificada contra la API: tres temas, teclado, móvil, borrador, cierre y adenda.");
+
+  phase = "reintento de creación con respuesta perdida y edición en otra sesión";
+  const raceAppointment = await book(reception, care.id, proId, today, "14:00");
+  await button(professional, "Volver a Mi jornada").click();
+  await button(professional, `Abrir atención · ${care.referenceCode} · 14:00`).click();
+  await button(professional, "Pasar a la nota").click();
+  const localText = "Borrador ficticio original cuya respuesta se pierde.";
+  const concurrentText = "Edición ficticia posterior guardada desde otra sesión.";
+  await note(professional).fill(localText);
+  let concurrent;
+  const lostConcurrentResponse = await loseCreationResponse(professional, creationRoute, async created => {
+    concurrent = await call(mobile, `${path}/notes/${created.id}`, {
+      operation: "EDIT", version: created.version, narrative: concurrentText,
+    });
+  });
+  await button(professional, "Guardar borrador").click();
+  await professional.getByRole("alert").filter({ hasText: /no fue posible conectar/i }).waitFor();
+  const lostConcurrent = await lostConcurrentResponse();
+  assert.equal(concurrent.version, 2);
+  assert.equal(await note(professional).inputValue(), localText);
+  await button(professional, "Guardar borrador").click();
+  await professional.getByRole("alert").filter({ hasText: /el registro cambió/i }).waitFor();
+  assert.equal(await note(professional).inputValue(), localText);
+  const preserved = (await call(mobile, path)).encounters.find(item => item.appointmentId === raceAppointment.id);
+  assert.equal(preserved.notes.length, 1);
+  assert.equal(preserved.notes[0].id, lostConcurrent.id);
+  assert.equal(preserved.notes[0].version, concurrent.version);
+  assert.equal(preserved.notes[0].narrative, concurrentText);
+  await button(professional, "Volver a Mi jornada").click();
+  await button(professional, "Descartar cambios").click();
+  await button(professional, `Continuar borrador · ${care.referenceCode} · 14:00`).click();
+  assert.equal(await note(professional).inputValue(), concurrentText);
+  console.log("Jornada sintética verificada contra la API: temas, teclado, móvil, borrador, reintento, concurrencia, cierre y adendas.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);
   if (process.env.FBE_JOURNEY_DEBUG === "true") console.error(error.stack);
