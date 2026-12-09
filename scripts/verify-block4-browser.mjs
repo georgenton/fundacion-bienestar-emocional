@@ -31,9 +31,14 @@ async function session(actor, mobile = false) {
     await page.getByLabel("Código TOTP").fill(await createOTP(base32.decode(actor.totpSecret)).totp());
     await button(page, "Verificar").click();
   }
-  await button(page, actor === actors.finance ? "Economía" : "Casos").waitFor();
+  await button(page, mobile ? "Mi cita" : actor === actors.finance ? "Economía" : "Casos").waitFor();
   return page;
 }
+async function patientModule(page, name) {
+  await page.getByText("Más opciones", { exact: true }).click();
+  await button(page, name).click();
+}
+
 async function call(page, route, data, status = data ? 201 : 200) {
   const response = await page.request.fetch(`${api}/api/${route}`, {
     method: data ? "POST" : "GET", headers: { origin: web }, ...(data ? { data } : {}),
@@ -90,7 +95,7 @@ try {
 
   phase = "declarar pago y descargar comprobante privado";
   const ref = `SYN-BROWSER-${mark}`;
-  await button(patient, "Economía").click();
+  await patientModule(patient, "Economía");
   const debt = patient.locator("article").filter({ hasText: service.name });
   await debt.getByText(/Saldo/).waitFor();
   await expand(patient, "Declarar pago sintético");
@@ -118,8 +123,8 @@ try {
   await scoped.locator('select[name="obligationId"]').selectOption(obligation.id);
   await scoped.getByLabel("Importe en centavos USD").fill("2500");
   await submit(finance, scoped, "Aplicar pago", "economy/commands");
-  await button(patient, "Agenda").click();
-  await button(patient, "Economía").click();
+  await patientModule(patient, "Agenda");
+  await patientModule(patient, "Economía");
   await debt.getByText(/Saldo.*15[,.]00/).waitFor();
 
   phase = "consultar liquidación profesional";
@@ -141,10 +146,11 @@ try {
   await professional.getByRole("heading", { name: /10[,.]00.*Ejecución simulada/ }).waitFor();
 
   phase = "enlace administrado y revocación local del turno";
-  await button(patient, "Recordatorios").click();
+  await patientModule(patient, "Recordatorios");
   await submit(patient, patient, "Aceptar recordatorios en la bandeja privada", "portal/preferences");
   for (const page of [professional, patient]) {
-    await button(page, "Agenda").click();
+    if (page === patient) await patientModule(page, "Agenda");
+    else await button(page, "Agenda").click();
     await page.getByLabel("Fecha de la agenda").fill(day);
     await button(page.locator("article.appointment").filter({ hasText: service.name }), "Videoconsulta").click();
   }

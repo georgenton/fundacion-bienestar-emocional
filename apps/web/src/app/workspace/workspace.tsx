@@ -11,13 +11,15 @@ import { Practices } from "./clinical/practices";
 
 import { EconomyPane } from "./economy";
 import { ReminderInbox } from "./portal";
+import { PatientPortal } from "./patient/patient-portal";
 
 import { Journey } from "./journey/journey";
 import type { Navigate } from "./journey/consultation";
 import { JourneyShell } from "./journey/shell";
 
-type Pane = "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders";
+type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
+const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { services: [], professionals: [], timezone: "America/Guayaquil" };
 
 export function Workspace({ onSessionError, signOut, name }: {
@@ -50,7 +52,8 @@ export function Workspace({ onSessionError, signOut, name }: {
         const actor = await request<SessionScope>("me", undefined, controller.signal);
         if (controller.signal.aborted) return;
         setScope(actor);
-        setPane(actor.roleCodes.includes("PROFESSIONAL") ? "journey" : actor.capabilities.includes("person:manage") ? "people" : "cases");
+        setPane(patientOnly(actor) ? "patient-appointment" : actor.roleCodes.includes("PROFESSIONAL") ? "journey"
+          : actor.capabilities.includes("person:manage") ? "people" : "cases");
         const [visible, configuration] = await Promise.all([
           request<CaseSummary[]>("cases", undefined, controller.signal),
           actor.capabilities.includes("agenda:configure")
@@ -132,6 +135,15 @@ export function Workspace({ onSessionError, signOut, name }: {
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
   </>;
+
+  if (patientOnly(scope)) return <PatientPortal request={request} accountId={scope.accountId}
+    name={name} pane={pane} modules={links} signOut={signOut} select={id => {
+      if (id === "patient-appointment" || id === "patient-account") void selectPane(id);
+      else {
+        const target = links.find(([key]) => key === id);
+        if (target) void selectPane(target[0]);
+      }
+    }}>{content}</PatientPortal>;
 
   if (professional) return <JourneyShell links={links} pane={pane}
     name={name} accountId={scope.accountId} signOut={() => navigate(signOut)} select={id => {

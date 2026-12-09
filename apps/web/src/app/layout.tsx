@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./styles.css";
 import "./workspace/journey/styles.css";
+import "./workspace/patient/styles.css";
 
 export const metadata: Metadata = {
   title: "FBE — entorno sintético",

@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { activeAccount, activePeriod, caseActions, portalPatient, type ActorContext } from "@fbe/access-policy";
+import { activeAccount, activePeriod, appointmentScope, caseActions, portalPatient, type ActorContext } from "@fbe/access-policy";
 import { type Appointment, type Prisma } from "@fbe/database";
 import { enqueueReminder } from "@fbe/worker";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
@@ -15,6 +15,33 @@ export class PortalService {
     if (!actor.roleCodes.includes("PATIENT") || !await db.userAccount.findFirst({
       where: { id: actor.accountId, ...activeAccount("PATIENT", now) }, select: { id: true },
     })) unavailable();
+  }
+
+  nextAppointment(actor: ActorContext) {
+    return audited(actor, "PORTAL_APPOINTMENT_READ", "Appointment", actor.accountId, () => agendaTransaction(async (db, now) => {
+      await this.patientAccount(db, actor, now);
+      const own: Prisma.AppointmentWhereInput = {
+        ...appointmentScope({ ...actor, roleCodes: ["PATIENT"], capabilities: [] }, now),
+        careCase: { synthetic: true },
+      };
+      const appointment = await db.appointment.findFirst({
+        where: { AND: [own, { status: "CONFIRMED", endsAt: { gt: now }, attendance: { not: "NO_SHOW" } }] },
+        orderBy: [{ startsAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true, startsAt: true, endsAt: true, durationMinutes: true, serviceName: true, modality: true,
+          previousId: true, version: true, professional: { select: { person: { select: { displayName: true } } } },
+        },
+      });
+      const changes = await db.appointment.findMany({
+        where: { AND: [own, {
+          status: { in: ["CANCELLED", "RESCHEDULED"] }, updatedAt: { gte: new Date(now.getTime() - 7 * 86_400_000) },
+        }] },
+        select: { id: true, startsAt: true, serviceName: true, status: true },
+        orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 5,
+      });
+      await audit(db, actor, "PORTAL_APPOINTMENT_READ", "Appointment", appointment?.id ?? actor.accountId);
+      return { appointment, changes };
+    }));
   }
 
   preferences(actor: ActorContext, body?: unknown) {

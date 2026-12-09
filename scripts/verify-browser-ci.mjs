@@ -17,6 +17,11 @@ let scanStatus = "not-run";
 
 // Only these literal journey phases may be printed; never echo an error payload.
 const browserPhases = {
+  "browser-patient-portal": [
+    "identidades y agenda fuera de la primera semana", "marca, foco y saldo real en tres temas",
+    "declaración desde móvil, respuesta perdida e idempotencia", "comprobante privado y separación de permisos",
+    "verificación, aplicación y saldo final", "acceso de video autorizado y retirada",
+  ],
   "browser-journey": [
     "sesiones y citas sintéticas", "jornada, preparación y nota en los tres temas",
     "guardar, continuar, descartar y reabrir el caso correcto",
@@ -179,6 +184,9 @@ try {
     waitReady("http://127.0.0.1:3000", web),
   ]);
 
+  phase = "browser-patient-portal";
+  await run(process.execPath, ["scripts/verify-patient-portal-browser.mjs"], env);
+
   phase = "browser-block-2";
   await run(process.execPath, ["scripts/verify-block2-browser.mjs"], env);
   phase = "browser-block-3";
@@ -211,5 +219,5 @@ if (failure || interrupted) {
   console.error(`Synthetic browser CI failed at ${interrupted ? "interrupted" : failure}${knownPhase ? `; UI phase: ${knownPhase}` : ""}. Private output scan: ${scanStatus}. Raw logs are not uploaded.`);
   process.exitCode = 1;
 } else {
-  console.log("Synthetic Chromium journeys passed against compiled API and web: blocks 2, 3, 4 and professional journey, desktop and mobile viewport. Private output scan passed.");
+  console.log("Synthetic Chromium journeys passed against compiled API and web: patient portal, blocks 2, 3, 4 and professional journey, desktop and mobile viewport. Private output scan passed.");
 }

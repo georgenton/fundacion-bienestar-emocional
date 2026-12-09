@@ -6,7 +6,8 @@ import type { Requester } from "../common";
 import { Loading, onForm, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
-import { BackToJourney, foundationName } from "./shell";
+import { foundationName } from "../appearance";
+import { BackToJourney } from "./shell";
 
 export type Navigate = (next: () => void) => void;
 

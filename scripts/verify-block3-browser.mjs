@@ -33,7 +33,7 @@ async function session(actor, mobile = false) {
     await page.getByLabel("Código TOTP").fill(await createOTP(base32.decode(actor.totpSecret)).totp());
     await button(page, "Verificar").click();
   }
-  await button(page, "Casos").waitFor();
+  await button(page, mobile ? "Mi cita" : "Casos").waitFor();
   return page;
 }
 
@@ -54,7 +54,7 @@ async function submit(page, name, endpoint) {
 }
 
 async function openCase(page, id, patient = false) {
-  await button(page, patient ? "Consentimientos y documentos" : "Expediente").click();
+  await button(page, patient ? "Documentos del portal" : "Expediente").click();
   await label(page, "Caso del expediente").selectOption(id);
 }
 

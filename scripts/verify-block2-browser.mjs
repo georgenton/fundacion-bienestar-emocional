@@ -156,9 +156,12 @@ try {
   await login(mobile, email, password);
   const actor = await (await me).json();
   assert.equal(actor.personId, person.id);
+  await mobile.getByText("Más opciones", { exact: true }).click();
+  await button(mobile, "Casos").click();
   await mobile.getByRole("button", { name: new RegExp(careCase.referenceCode) }).click();
   await mobile.getByRole("heading", { name: "Resumen del caso" }).waitFor();
   assert.equal(await mobile.getByRole("button", { name: "Personas", exact: true }).count(), 0);
+  await mobile.getByText("Más opciones", { exact: true }).click();
   await button(mobile, "Agenda").click();
   await mobile.getByLabel("Fecha de la agenda").fill(date);
   await mobile.locator("article[data-appointment-status='CANCELLED']").filter({ hasText: careCase.referenceCode }).waitFor();
