@@ -94,17 +94,19 @@ export default function Home() {
     }
   }
 
+  const workspaceActive = sessionKey && !needsSecondFactor && !blocked;
+
   return (
     <main>
       <div className="environment">ENTORNO DE PRUEBAS · DATOS SINTÉTICOS · NO APTO PARA PACIENTES</div>
-      <header className={session ? "workspace-title" : "hero"}>
+      {!workspaceActive && <header className={session ? "workspace-title" : "hero"}>
         <div><p className="eyebrow">Fundación para el Bienestar Emocional</p>
           <h1>Personas, casos y agenda</h1></div>
         {session ? <div className="session">
           <span>{session.user.name}</span>
           <button type="button" className="secondary" onClick={signOut} disabled={signingOut}>Cerrar sesión</button>
         </div> : null}
-      </header>
+      </header>}
       {!session || needsSecondFactor || message || isPending ? (
         <section className="panel auth-panel">
           {isPending ? <p role="status">Comprobando sesión…</p> : null}
@@ -129,7 +131,8 @@ export default function Home() {
           {message ? <p className="message" role="alert">{message}</p> : null}
         </section>
       ) : null}
-      {sessionKey && !needsSecondFactor && !blocked ? <Workspace key={sessionKey} onSessionError={onSessionError} /> : null}
+      {workspaceActive && session ? <Workspace key={sessionKey} onSessionError={onSessionError}
+        signOut={() => void signOut()} name={session.user.name} /> : null}
     </main>
   );
 }
