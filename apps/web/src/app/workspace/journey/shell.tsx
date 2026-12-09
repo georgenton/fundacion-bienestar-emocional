@@ -49,8 +49,8 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
   </div>;
 }
 
-export function BackToJourney({ onClick }: { onClick: () => void }) {
-  return <button className="journey-button quiet" type="button" onClick={onClick}>
+export function BackToJourney({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return <button className="journey-button quiet" type="button" onClick={onClick} disabled={disabled}>
     <Icon name="arrow" />Volver a Mi jornada
   </button>;
 }

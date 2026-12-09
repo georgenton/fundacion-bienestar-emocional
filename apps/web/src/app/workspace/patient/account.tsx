@@ -97,7 +97,7 @@ export function PatientAccount({ value, error, appointmentId, request, refresh }
           setDollars("");
           setReference("");
         }}>
-          {obligations.map(item => <option value={item.id} key={item.id}>{item.serviceName} · {dateLabel(item.startsAt)}</option>)}
+          {obligations.map(item => <option value={item.id} key={item.id}>{dateLabel(item.startsAt)} · {item.serviceName}</option>)}
         </select>
       </label>}
       <Balance obligation={obligation} />

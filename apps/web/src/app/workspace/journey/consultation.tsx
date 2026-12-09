@@ -176,10 +176,10 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     document.getElementById(`attention-tab-${next}`)?.focus();
   }
 
-  const status = dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
+  const status = busy ? "Actualizando atención…" : dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
   return <section className="journey-consultation">
     <header className="journey-attention-header">
-      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} /><small>{foundationName}</small></div>
+      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{foundationName}</small></div>
       <div className="journey-attention-sub">
         <span className="journey-avatar" aria-hidden="true">FBE</span>
         <div><h1>{appointment.patientName ?? appointment.caseCode}</h1>
