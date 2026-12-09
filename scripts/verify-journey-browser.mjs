@@ -88,10 +88,11 @@ async function selectTestDay(page) {
 async function openNote(page, caseCode) {
   if (caseCode) await page.getByRole("button", { name: new RegExp(`(?:Abrir atención|Continuar borrador) · ${caseCode} ·`) }).click();
   else await button(page, "Preparar consulta").click();
-  await heading(page, "Preparar consulta").waitFor();
   const selectedTab = page.getByRole("tab", { name: "Nota de la sesión" });
   await selectedTab.waitFor();
-  if (await selectedTab.getAttribute("aria-selected") === "false") await button(page, "Pasar a la nota").click();
+  const opensDraftDirectly = await selectedTab.getAttribute("aria-selected") === "true";
+  if (!opensDraftDirectly) await button(page, "Pasar a la nota").click();
+  return opensDraftDirectly;
 }
 
 try {
@@ -194,7 +195,7 @@ try {
   assert.equal((await call(professional, path)).encounters.find(item => item.id === stored.id).notes.length, 1);
   await call(professional, `${path}/encounters/${earlier.id}/notes`, { draftId: replay.id, narrative: initialText }, 404);
 
-  await openNote(professional, care.referenceCode);
+  assert.equal(await openNote(professional, care.referenceCode), true);
   assert.equal(await note(professional).inputValue(), initialText);
   await note(professional).fill(editText);
   await button(professional, "Guardar borrador").click();
