@@ -197,6 +197,16 @@ try {
 
   assert.equal(await openNote(professional, care.referenceCode), true);
   assert.equal(await note(professional).inputValue(), initialText);
+  for (const theme of ["Institucional", "Concentración", "Energía"]) {
+    await button(professional, theme).click();
+    const text = `${initialText} Prueba de guardado en ${theme}.`;
+    await note(professional).fill(text);
+    await button(professional, "Guardar borrador").click();
+    await professional.getByText("Borrador guardado", { exact: true }).waitFor();
+    await button(professional, "Volver a Mi jornada").click();
+    assert.equal(await openNote(professional, care.referenceCode), true);
+    assert.equal(await note(professional).inputValue(), text);
+  }
   await note(professional).fill(editText);
   await button(professional, "Guardar borrador").click();
   await professional.getByText("Borrador guardado", { exact: true }).waitFor();
