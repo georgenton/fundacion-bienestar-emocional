@@ -1,7 +1,7 @@
-import { CaseAccessPolicy, caseActions, type ActorContext } from "@fbe/access-policy";
+import { CaseAccessPolicy, caseActions, findFoundationIdentity, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
 import { prisma, type PrismaClient } from "@fbe/database";
 
-export type CaseDeliveryJob = Readonly<{ accountId: string; caseId: string }>;
+export type CaseDeliveryJob = Readonly<{ accountId: string; caseId: string; centerId?: string }>;
 export type CaseDeliveryResult = Readonly<{
   delivered: boolean;
   reasonCode: string;
@@ -16,31 +16,16 @@ export class CaseDeliveryWorker {
   }
 
   async execute(job: CaseDeliveryJob, at = new Date()): Promise<CaseDeliveryResult> {
-    const account = await this.database.userAccount.findUnique({
-      where: { id: job.accountId },
-      include: {
-        roles: {
-          where: { startsAt: { lte: at }, OR: [{ endsAt: null }, { endsAt: { gt: at } }] },
-          include: { role: { include: { capabilities: { include: { capability: true } } } } },
-        },
-      },
-    });
+    if (job.centerId !== undefined && job.centerId !== FOUNDATION_CENTER_ID) {
+      return { delivered: false, reasonCode: "CENTER_NOT_AVAILABLE" };
+    }
+    const account = await findFoundationIdentity(this.database, { id: job.accountId }, at);
     if (!account || account.status !== "ACTIVE") {
       return { delivered: false, reasonCode: "ACCOUNT_INACTIVE" };
     }
+    if (!account.actor) return { delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" };
 
-    const actor: ActorContext = {
-      accountId: account.id,
-      authUserId: account.authUserId,
-      personId: account.personId,
-      roleCodes: account.roles.map(({ role }) => role.code),
-      capabilities: [
-        ...new Set(
-          account.roles.flatMap(({ role }) => role.capabilities.map(({ capability }) => capability.code)),
-        ),
-      ],
-    };
-    const decision = await this.policy.authorizeCase(actor, caseActions.overviewRead, job.caseId, at);
+    const decision = await this.policy.authorizeCase(account.actor, caseActions.overviewRead, job.caseId, at);
     if (!decision.allowed) return { delivered: false, reasonCode: decision.reasonCode };
     return {
       delivered: true,

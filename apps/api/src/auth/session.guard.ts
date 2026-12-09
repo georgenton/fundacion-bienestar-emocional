@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException, ForbiddenException } from "@nestjs/common";
 import { fromNodeHeaders } from "better-auth/node";
 import type { Request } from "express";
+import { findFoundationIdentity } from "@fbe/access-policy";
 import { prisma } from "@fbe/database";
 import { loadConfig } from "@fbe/config";
 import { getAuth } from "./auth.js";
@@ -22,23 +23,7 @@ export class SessionGuard implements CanActivate {
       throw new UnauthorizedException({ code: "AUTHENTICATION_REQUIRED" });
     }
 
-    const account = await prisma.userAccount.findUnique({
-      where: { authUserId: session.user.id },
-      include: {
-        roles: {
-          where: {
-            startsAt: { lte: new Date() },
-            OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }],
-          },
-          include: {
-            role: {
-              include: { capabilities: { include: { capability: true } } },
-            },
-          },
-        },
-      },
-    });
-
+    const account = await findFoundationIdentity(prisma, { authUserId: session.user.id }, new Date());
     if (!account || account.status !== "ACTIVE") {
       throw new UnauthorizedException({ code: "ACCOUNT_INACTIVE" });
     }
@@ -52,22 +37,10 @@ export class SessionGuard implements CanActivate {
       throw new ForbiddenException({ code: "MFA_VERIFICATION_REQUIRED" });
     }
 
-    const roleCodes = account.roles.map(({ role }) => role.code);
-    const capabilities = [
-      ...new Set(
-        account.roles.flatMap(({ role }) =>
-          role.capabilities.map(({ capability }) => capability.code),
-        ),
-      ),
-    ];
-
-    (request as AuthenticatedRequest).actor = {
-      accountId: account.id,
-      authUserId: account.authUserId,
-      personId: account.personId,
-      roleCodes,
-      capabilities,
-    };
+    if (!account.actor) {
+      throw new ForbiddenException({ code: "CENTER_MEMBERSHIP_REQUIRED" });
+    }
+    (request as AuthenticatedRequest).actor = account.actor;
     return true;
   }
 }

@@ -10,7 +10,7 @@ Repositorio canónico: [georgenton/fundacion-bienestar-emocional](https://github
 
 Esta historia pública comienza con una copia saneada del ZIP del bloque 1 y las correcciones de la auditoría independiente del 24 de noviembre de 2026. El ZIP identifica el commit local `5c325950cff66dd9d215761f08ee0be5e4555bae`, pero no contiene su historial Git. La copia original del Mac se conserva en privado; el desarrollo público continúa desde un clon nuevo de este repositorio. Véanse [procedencia y autorizaciones](docs/11_autorizaciones_codex_y_publicacion.md) y [auditoría independiente](docs/12_auditoria_independiente_2026-11-24.md).
 
-Las correcciones añaden verificación MFA por sesión, aislamiento del resultado mostrado al cambiar de cuenta, comprobación de origen en mutaciones y coherencia entre asignaciones y listados. El bloque 2 agrega la pantalla `/activate` para las invitaciones del buzón sintético. El bloque 4 lleva el esquema a seis migraciones.
+Las correcciones añaden verificación MFA por sesión, aislamiento del resultado mostrado al cambiar de cuenta, comprobación de origen en mutaciones y coherencia entre asignaciones y listados. El bloque 2 agrega la pantalla `/activate` para las invitaciones del buzón sintético. El bloque 4 lleva el esquema a seis migraciones. La séptima prepara las membresías y migra el alcance de la Fundación. [Decisión y ensayo](docs/26_base_centros_y_migracion.md).
 
 ## Requisitos fijados
 

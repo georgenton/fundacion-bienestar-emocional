@@ -22,7 +22,7 @@ export class PortalService {
       await this.patientAccount(db, actor, now);
       const own: Prisma.AppointmentWhereInput = {
         ...appointmentScope({ ...actor, roleCodes: ["PATIENT"], capabilities: [] }, now),
-        careCase: { synthetic: true },
+        careCase: { synthetic: true, centerId: actor.centerId },
       };
       const appointment = await db.appointment.findFirst({
         where: { AND: [own, { status: "CONFIRMED", endsAt: { gt: now }, attendance: { not: "NO_SHOW" } }] },

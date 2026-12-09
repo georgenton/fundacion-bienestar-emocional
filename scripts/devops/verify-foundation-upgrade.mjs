@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const root = resolve(import.meta.dirname, "../..");
+const migrations = join(root, "database/migrations");
+const upgradeName = "202612090001_foundation_center";
+const upgradeDatabase = "fbe_foundation_upgrade";
+const returnDatabase = "fbe_foundation_return";
+const container = `fbe-foundation-rehearsal-${randomUUID()}`;
+const user = "fbe_foundation";
+const password = randomBytes(24).toString("hex");
+const authKey = randomBytes(32).toString("hex");
+const center = "291b5cb7-32dc-48a1-8988-538059a1bccb";
+const hash = data => createHash("sha256").update(data).digest("hex");
+const temp = await mkdtemp(join(tmpdir(), "fbe-foundation-"));
+let phase = "select-local-docker-context";
+let started = false;
+let dockerPrefix = [];
+let runtimeEnv;
+
+function execute(command, args, options = {}) {
+  const result = spawnSync(command, args, { cwd: root, timeout: 120_000, maxBuffer: 8_000_000, ...options });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function output(result) {
+  if (result.status !== 0) throw new Error(result.stderr.toString().trim() || "Command failed");
+  return result.stdout;
+}
+
+const docker = (args, options) => execute("docker", [...dockerPrefix, ...args], options);
+const runDocker = (args, options) => output(docker(args, options));
+const pg = (database, args, input) => runDocker([
+  "exec", "-i", container, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", database, ...args,
+], { input }).toString().trim();
+const sql = (database, command) => pg(database, ["-c", command]);
+const migrate = (config, db) => execute("pnpm", ["exec", "prisma", "migrate", "deploy", "--config", config], {
+  env: { ...runtimeEnv, DATABASE_URL: databaseUrl(db) },
+});
+
+function databaseUrl(db) {
+  const url = new URL(runtimeEnv.DATABASE_URL);
+  url.pathname = `/${db}`;
+  return url.toString();
+}
+
+function snapshot(database) {
+  return pg(database, [], `
+    SELECT format($check$
+      SELECT jsonb_build_object('table', %L, 'rows', count(*), 'sha256',
+        encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
+      FROM (SELECT to_jsonb(t) - 'centerId' AS row_data FROM public.%I t) rows;
+    $check$, tablename, tablename)
+    FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('_prisma_migrations', 'Center', 'CenterMembership')
+    ORDER BY tablename
+    \\gexec
+  `).split("\n").map(line => JSON.parse(line));
+}
+
+function appliedMigrations(database) {
+  return sql(database, `SELECT migration_name || ':' || checksum FROM "_prisma_migrations"
+    WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name`).split("\n");
+}
+
+function fileManifest(database) {
+  return JSON.parse(sql(database, `SELECT json_agg(json_build_object(
+    'key', "storageKey", 'sha256', sha256, 'bytes', bytes
+  ) ORDER BY "storageKey") FROM "PrivateAttachment"`));
+}
+
+async function verifyFiles(directory, manifest) {
+  assert.deepEqual((await readdir(directory)).sort(), manifest.map(file => file.key).sort());
+  for (const file of manifest) {
+    assert.match(file.key, /^[a-f0-9-]{36}$/);
+    const bytes = await readFile(join(directory, file.key));
+    assert.equal(bytes.length, file.bytes);
+    assert.equal(hash(bytes), file.sha256);
+  }
+}
+
+function readLedger(database) {
+  const read = `
+    import { prisma } from "@fbe/database";
+    import { balance } from "./apps/api/dist/economy/ledger.js";
+    try {
+      const item = await prisma.obligation.findFirstOrThrow();
+      console.log(JSON.stringify(await balance(prisma, item.id)));
+    } finally { await prisma.$disconnect(); }
+  `;
+  return JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", read],
+    { env: { ...runtimeEnv, DATABASE_URL: databaseUrl(database) } })));
+}
+
+try {
+  const context = output(execute("docker", ["context", "show"])).toString().trim();
+  dockerPrefix = ["--context", context];
+  const endpoint = runDocker(["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"]).toString().trim();
+  assert(endpoint.startsWith("unix://"), "The rehearsal requires a local Unix Docker socket");
+  phase = "start-disposable-postgresql";
+  runDocker(["run", "-d", "--name", container, "--network", "bridge", "-p", "127.0.0.1::5432",
+    "-e", "POSTGRES_PASSWORD", "-e", `POSTGRES_USER=${user}`, "-e", `POSTGRES_DB=${upgradeDatabase}`, "postgres:18.7-bookworm"],
+  { env: { ...process.env, POSTGRES_PASSWORD: password } });
+  started = true;
+  const binding = runDocker(["port", container, "5432/tcp"]).toString().trim();
+  const [,port] = /^127\.0\.0\.1:(\d+)$/.exec(binding) ?? [];
+  assert(port, "The disposable PostgreSQL port is not bound to loopback");
+  const readinessDeadline = Date.now() + 30_000;
+  while (docker(["exec", container, "pg_isready", "-h", "127.0.0.1", "-U", user, "-d", upgradeDatabase]).status !== 0) {
+    assert(Date.now() < readinessDeadline, "Disposable PostgreSQL did not become ready");
+    await delay(300);
+  }
+  runtimeEnv = {
+    ...process.env, APP_ENV: "test", APP_NAME: "FBE Foundation Migration Rehearsal", SYNTHETIC_DATA_ONLY: "true",
+    WEB_ORIGIN: "http://localhost:3000", BETTER_AUTH_URL: "http://localhost:3001", BETTER_AUTH_SECRET: authKey,
+    ALLOW_SYNTHETIC_SEED: "false", DATABASE_URL: `postgresql://${user}:${password}@127.0.0.1:${port}/${upgradeDatabase}?schema=public`,
+  };
+
+  phase = "prepare-six-migration-schema";
+  const legacyDirectory = join(temp, "legacy");
+  await mkdir(legacyDirectory);
+  const legacy = (await readdir(migrations)).filter(name => /^\d/.test(name) && name < upgradeName).sort();
+  assert.equal(legacy.length, 6);
+  for (const name of [...legacy, "migration_lock.toml"]) {
+    await cp(join(migrations, name), join(legacyDirectory, name), { recursive: true });
+  }
+  const legacyConfig = join(temp, "prisma.config.mjs");
+  await writeFile(legacyConfig, `export default {schema:${JSON.stringify(join(root, "database/schema.prisma"))},
+    migrations:{path:${JSON.stringify(legacyDirectory)}}, datasource:{url:process.env.DATABASE_URL}};`);
+  output(migrate(legacyConfig, upgradeDatabase));
+  pg(upgradeDatabase, [], await readFile(join(root, "scripts/fixtures/foundation-legacy.sql")));
+  const before = snapshot(upgradeDatabase);
+  const legacyLedger = readLedger(upgradeDatabase);
+  assert.deepEqual(legacyLedger, { amountMinor: 2000, currency: "USD", solidarityMinor: 0, appliedMinor: 700, dueMinor: 1300 });
+  const previousHistory = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(previousHistory.map(line => line.split(":")[0]), legacy);
+  const manifest = fileManifest(upgradeDatabase);
+  const attachments = join(temp, "attachments");
+  const archivedFiles = join(temp, "archived-attachments");
+  const returnedFiles = join(temp, "returned-attachments");
+  await mkdir(attachments, { mode: 0o700 });
+  for (const content of ["Documento clínico ficticio.\n", "Comprobante de pago ficticio.\n"]) {
+    const file = manifest.find(entry => entry.sha256 === hash(content));
+    assert(file);
+    await writeFile(join(attachments, file.key), content, { mode: 0o600 });
+  }
+  assert.equal(manifest.length, 2);
+  await verifyFiles(attachments, manifest);
+
+  phase = "capture-pre-upgrade-database-and-attachments";
+  const captureStarted = performance.now();
+  const archive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  await cp(attachments, archivedFiles, { recursive: true });
+  const captureMs = Math.round(performance.now() - captureStarted);
+
+  phase = "upgrade-and-reconcile";
+  const config = join(root, "prisma.config.ts");
+  const upgradeStarted = performance.now();
+  output(migrate(config, upgradeDatabase));
+  const upgradeMs = Math.round(performance.now() - upgradeStarted);
+  const applied = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(applied.slice(0, -1), previousHistory);
+  assert.equal(applied.at(-1).split(":")[0], upgradeName);
+  assert.deepEqual(snapshot(upgradeDatabase), before);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  await verifyFiles(attachments, fileManifest(upgradeDatabase));
+  assert.deepEqual(fileManifest(upgradeDatabase), manifest);
+  const ownership = JSON.parse(sql(upgradeDatabase, `
+    SELECT json_build_object(
+      'centers', (SELECT count(*) FROM "Center" WHERE id = '${center}' AND status = 'ACTIVE'),
+      'memberships', (SELECT count(*) FROM "CenterMembership"),
+      'mappings', (SELECT count(*) FROM "CenterMembership" m JOIN "UserAccount" a
+        ON a.id = m."accountId" AND a."personId" = m."personId" AND a."createdAt" = m."createdAt"
+        WHERE m."centerId" = '${center}' AND m.status = 'ACTIVE'),
+      'roles', (SELECT count(*) FROM "AccountRole" WHERE "centerId" = '${center}'),
+      'unlinkedGlobalIdentities', (SELECT count(*) FROM "user" u WHERE NOT EXISTS
+        (SELECT 1 FROM "UserAccount" a WHERE a."authUserId" = u.id)),
+      'unvalidatedForeignKeys', (SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND NOT convalidated)
+    )
+  `));
+  assert.deepEqual(ownership, { centers: 1, memberships: 4, mappings: 4, roles: 4,
+    unlinkedGlobalIdentities: 1, unvalidatedForeignKeys: 0 });
+  output(migrate(config, upgradeDatabase));
+  assert.deepEqual(appliedMigrations(upgradeDatabase), applied);
+
+  phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
+  const exercise = `
+    import assert from "node:assert/strict";
+    import { prisma } from "@fbe/database";
+    import { dispatchReminders } from "./apps/worker/dist/index.js";
+    try {
+      const first = await dispatchReminders();
+      assert.deepEqual(first, { attempted: 1, delivered: 1, skipped: 0 });
+      assert.equal((await dispatchReminders()).attempted, 0);
+      console.log(JSON.stringify({ reminderDeliveries: first.delivered }));
+    } finally { await prisma.$disconnect(); }
+  `;
+  const observed = JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", exercise], { env: runtimeEnv })));
+
+  phase = "restore-original-schema-in-isolation";
+  const restoreStarted = performance.now();
+  runDocker(["exec", container, "createdb", "-U", user, returnDatabase]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", returnDatabase], { input: archive });
+  await cp(archivedFiles, returnedFiles, { recursive: true });
+  const restoreMs = Math.round(performance.now() - restoreStarted);
+  assert.deepEqual(appliedMigrations(returnDatabase), previousHistory);
+  assert.equal(sql(returnDatabase, `SELECT to_regclass('public."Center"') IS NULL`), "t");
+  assert.deepEqual(snapshot(returnDatabase), before);
+  assert.deepEqual(readLedger(returnDatabase), legacyLedger);
+  assert.deepEqual(fileManifest(returnDatabase), manifest);
+  await verifyFiles(returnedFiles, manifest);
+
+  phase = "reject-orphaned-authorship-without-partial-migration";
+  sql(returnDatabase, `UPDATE "PaymentApplication" SET "actorId" = gen_random_uuid()`);
+  const rejected = migrate(config, returnDatabase);
+  assert.notEqual(rejected.status, 0);
+  const postgresLog = docker(["logs", container]);
+  assert.equal(postgresLog.status, 0);
+  assert.match(Buffer.concat([postgresLog.stdout, postgresLog.stderr]).toString(),
+    /FOUNDATION_MIGRATION_MISSING_AUTHOR PaymentApplication\.actorId/);
+  assert.equal(sql(returnDatabase, `SELECT to_regclass('public."Center"') IS NULL`), "t");
+  assert.deepEqual(appliedMigrations(returnDatabase), previousHistory);
+
+  console.log(JSON.stringify({
+    legacyMigrations: previousHistory.length, upgradedMigrations: applied.length, returnedMigrations: previousHistory.length,
+    reconciledTables: before.length, legacyRows: Object.fromEntries(before.filter(item => item.rows > 0).map(item => [item.table, item.rows])),
+    rowDigestsMatched: true, attachmentsVerified: manifest.length, orphanedAuthorshipRejectedAtomically: true,
+    ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
+  }, null, 2));
+} catch (error) {
+  const message = error.message.replaceAll(password, "[redacted]").replaceAll(authKey, "[redacted]");
+  console.error(`Foundation rehearsal failed at ${phase}: ${message}`);
+  process.exitCode = 1;
+} finally {
+  if (started) {
+    const cleanup = docker(["rm", "--force", "--volumes", container]);
+    if (cleanup.status !== 0) {
+      console.error("The named disposable rehearsal container could not be removed.");
+      process.exitCode = 1;
+    }
+  }
+  await rm(temp, { recursive: true, force: true });
+}

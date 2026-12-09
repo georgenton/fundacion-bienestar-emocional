@@ -42,7 +42,13 @@ export const capabilities = {
   practiceCoordinate: "practice:coordinate",
 } as const;
 
+export const FOUNDATION_CENTER_ID = "291b5cb7-32dc-48a1-8988-538059a1bccb";
+export const foundationMembershipScope = {
+  centerId: FOUNDATION_CENTER_ID, status: "ACTIVE", center: { status: "ACTIVE" },
+} satisfies Prisma.CenterMembershipWhereInput;
+
 export type ActorContext = Readonly<{
+  centerId: string;
   accountId: string;
   authUserId: string;
   personId: string;
@@ -56,12 +62,39 @@ export function activePeriod(at: Date) {
   return { startsAt: { lte: at }, OR: [{ endsAt: null }, { endsAt: { gt: at } }] };
 }
 
+export async function findFoundationIdentity(database: PrismaClient, where: Prisma.UserAccountWhereUniqueInput, at: Date) {
+  const account = await database.userAccount.findUnique({
+    where,
+    select: {
+      id: true, authUserId: true, status: true, mfaRequired: true,
+      memberships: {
+        where: foundationMembershipScope,
+        select: {
+          centerId: true, personId: true,
+          roles: { where: activePeriod(at), select: {
+            role: { select: { code: true, capabilities: { select: { capability: { select: { code: true } } } } } },
+          } },
+        },
+      },
+    },
+  });
+  if (!account) return null;
+  const [membership] = account.memberships;
+  const actor: ActorContext | null = membership ? {
+    centerId: membership.centerId, accountId: account.id, authUserId: account.authUserId, personId: membership.personId,
+    roleCodes: [...new Set(membership.roles.map(({ role }) => role.code))],
+    capabilities: [...new Set(membership.roles.flatMap(({ role }) => role.capabilities.map(link => link.capability.code)))],
+  } : null;
+  return { status: account.status, mfaRequired: account.mfaRequired, actor };
+}
+
 export function activeRole(code: string, at: Date): Prisma.AccountRoleWhereInput {
-  return { ...activePeriod(at), role: { code } };
+  return { ...activePeriod(at), membership: foundationMembershipScope, role: { code } };
 }
 
 export function appointmentScope(actor: ActorContext, at: Date): Prisma.AppointmentWhereInput {
-  if (actor.capabilities.includes(capabilities.agendaManage)) return {};
+  const careCase = { centerId: actor.centerId };
+  if (actor.capabilities.includes(capabilities.agendaManage)) return { careCase };
 
   const scopes: Prisma.AppointmentWhereInput[] = [];
   if (actor.roleCodes.includes("PROFESSIONAL")) {
@@ -88,7 +121,7 @@ export function appointmentScope(actor: ActorContext, at: Date): Prisma.Appointm
       },
     });
   }
-  return { OR: scopes, status: { in: ["CONFIRMED", "CANCELLED", "RESCHEDULED"] } };
+  return { careCase, OR: scopes, status: { in: ["CONFIRMED", "CANCELLED", "RESCHEDULED"] } };
 }
 
 export class CaseAccessPolicy {
@@ -105,7 +138,7 @@ export class CaseAccessPolicy {
       return this.record(actor, action, caseId, Boolean(grant), grant ? "ACTIVE_CLINICAL_ASSIGNMENT" : "NO_APPLICABLE_SCOPE");
     }
     const careCase = await this.database.careCase.findUnique({
-      where: { id: caseId },
+      where: { id: caseId, centerId: actor.centerId },
       select: {
         id: true,
         participants: {
@@ -180,7 +213,7 @@ export class CaseAccessPolicy {
           ],
         };
     const candidates = await this.database.careCase.findMany({
-      where: scopedWhere,
+      where: { centerId: actor.centerId, ...scopedWhere },
       select: {
         id: true, referenceCode: true, status: true, serviceId: true, modality: true,
         participants: { where: { personId: actor.personId, portalAccess: true, ...activePeriod(at) }, select: { id: true }, take: 1 },
@@ -264,8 +297,11 @@ export async function portalPatient(db: Prisma.TransactionClient, actor: ActorCo
   return Boolean(await db.caseParticipant.findFirst({
     where: {
       caseId, personId: actor.personId, kind: "PATIENT", portalAccess: true, ...activePeriod(at),
-      careCase: { synthetic: true },
-      person: { userAccount: { is: { id: actor.accountId, ...activeAccount("PATIENT", at) } } },
+      careCase: { synthetic: true, centerId: actor.centerId },
+      person: { synthetic: true, archivedAt: null, memberships: { some: {
+        ...foundationMembershipScope, centerId: actor.centerId, accountId: actor.accountId,
+        account: { status: "ACTIVE" }, roles: { some: activeRole("PATIENT", at) },
+      } } },
     },
     select: { id: true },
   }));
@@ -284,7 +320,7 @@ export async function clinicalAssignment(db: Prisma.TransactionClient, actor: Ac
   action: CaseAction, at: Date, assignmentId?: string) {
   const assignments = await db.caseAssignment.findMany({
     where: { caseId, ...(assignmentId ? { id: assignmentId } : {}), accountId: actor.accountId,
-      ...activePeriod(at), revokedAt: null, allowedActions: { has: action }, careCase: { synthetic: true } },
+      ...activePeriod(at), revokedAt: null, allowedActions: { has: action }, careCase: { synthetic: true, centerId: actor.centerId } },
     orderBy: [{ startsAt: "desc" }, { id: "desc" }],
     include: { practice: true },
   });
