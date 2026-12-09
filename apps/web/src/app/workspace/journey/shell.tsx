@@ -1,12 +1,7 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-
-const themes = [
-  ["institucional", "Institucional"],
-  ["concentracion", "Concentración"],
-  ["energia", "Energía"],
-] as const;
+import type { ReactNode } from "react";
+import { AppearanceChoices, foundationName, useAppearance } from "../appearance";
 
 const icons: Record<string, string> = {
   journey: "M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 12 2 2 4-4",
@@ -24,33 +19,16 @@ function Icon({ name }: { name: string }) {
     strokeLinecap="round" strokeLinejoin="round"><path d={icons[name] ?? icons.clinical} /></svg>;
 }
 
-export const foundationName = "Fundación para el Bienestar Emocional";
-
 export function JourneyShell({ links, pane, select, signOut, name, accountId, children }: {
   links: readonly (readonly [string, string])[]; pane: string; select: (pane: string) => void;
   signOut: () => void; name: string; accountId: string; children: ReactNode;
 }) {
-  const preference = `fbe-appearance-v1:${accountId}`;
-  const [theme, setTheme] = useState<(typeof themes)[number][0]>(() => {
-    try {
-      const stored = localStorage.getItem(preference);
-      return themes.find(([id]) => id === stored)?.[0] ?? "institucional";
-    } catch { return "institucional"; }
-  });
+  const appearance = useAppearance(accountId);
 
-  function chooseTheme(id: typeof theme) {
-    setTheme(id);
-    try { localStorage.setItem(preference, id); } catch { /* The in-memory preference remains usable. */ }
-  }
-
-  return <div className="journey-shell" data-theme={theme}>
+  return <div className="journey-shell" data-theme={appearance.theme}>
     <header className="journey-toolbar">
       <span className="journey-mobile-brand"><img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} /></span>
-      <div className="journey-themes" role="group" aria-label="Tema de apariencia">
-        {themes.map(([id, title]) => <button key={id} type="button" onClick={() => chooseTheme(id)} aria-pressed={theme === id}>
-          {title}
-        </button>)}
-      </div>
+      <AppearanceChoices {...appearance} className="journey-themes" />
       <div className="journey-account"><span>{name}</span><button type="button" onClick={signOut}>Cerrar sesión</button></div>
     </header>
     <div className="journey-layout">
@@ -71,8 +49,8 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
   </div>;
 }
 
-export function BackToJourney({ onClick }: { onClick: () => void }) {
-  return <button className="journey-button quiet" type="button" onClick={onClick}>
+export function BackToJourney({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return <button className="journey-button quiet" type="button" onClick={onClick} disabled={disabled}>
     <Icon name="arrow" />Volver a Mi jornada
   </button>;
 }

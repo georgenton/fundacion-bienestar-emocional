@@ -5,7 +5,7 @@ import { localDay, modalities, moveDay, clockLabel, timezone, toInstant, type Mo
 import type { Requester } from "../common";
 import { Loading, useResource } from "../clinical/shared";
 import { Consultation, type Navigate } from "./consultation";
-import { foundationName } from "./shell";
+import { foundationName } from "../appearance";
 
 export type JourneyAppointment = {
   id: string;

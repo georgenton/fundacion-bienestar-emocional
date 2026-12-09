@@ -5,16 +5,16 @@ import { apiBaseUrl } from "../../../lib/auth-client";
 import { ApiError, explain } from "../../../lib/operations";
 import type { Requester } from "../common";
 
-export function useResource<T>(request: Requester, path: string) {
+export function useResource<T>(request: Requester, path: string, revision = 0) {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState("");
   useEffect(() => {
     const signal = new AbortController();
     request<T>(path, undefined, signal.signal)
-      .then(result => { if (!signal.signal.aborted) setValue(result); })
+      .then(result => { if (!signal.signal.aborted) { setValue(result); setError(""); } })
       .catch(error => { if (!signal.signal.aborted) setError(explain(error)); });
     return () => signal.abort();
-  }, [path, request]);
+  }, [path, request, revision]);
   return {
     value, error,
     reload: async () => { setValue(await request<T>(path)); setError(""); },

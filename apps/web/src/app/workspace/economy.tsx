@@ -1,19 +1,20 @@
 "use client";
 
 import { useRef, type ReactNode } from "react";
-import { apiBaseUrl } from "../../lib/auth-client";
-import { ApiError, dateLabel, tariffLabel } from "../../lib/operations";
+import { dateLabel, tariffLabel } from "../../lib/operations";
 import type { Requester } from "./common";
+import { downloadEvidence, readEvidence } from "./payment-evidence";
 import { Loading, onForm, saveDownload, useAction, useResource } from "./clinical/shared";
 
-type Obligation = {
-  id: string; referenceCode: string; serviceName: string; startsAt: string;
+export type Obligation = {
+  id: string; appointmentId: string; referenceCode: string; serviceName: string; startsAt: string;
   amountMinor: number; solidarityMinor: number; appliedMinor: number; dueMinor: number; currency: string;
 };
-type Receipt = {
-  id: string; kind: "PAYMENT" | "DONATION"; amountMinor: number; currency: string; reference: string; verifiedAt: string | null;
+export type Receipt = {
+  id: string; obligationId: string | null; kind: "PAYMENT" | "DONATION"; amountMinor: number; currency: string; reference: string; verifiedAt: string | null;
+  appliedMinor: number; refundedMinor: number;
   attachments: { id: string; title: string }[];
-  applications: { id: string; obligationId: string; amountMinor: number }[];
+  applications: { id: string; obligationId: string; amountMinor: number; refundedMinor: number }[];
 };
 type Stage = "PREPARED" | "APPROVED" | "SIMULATED" | "REJECTED";
 type Settlement = {
@@ -28,12 +29,6 @@ type Economy = {
   professionals: { id: string; person: { displayName: string } }[];
 };
 const stages: Record<Stage, string> = { PREPARED: "Preparado", APPROVED: "Aprobado", SIMULATED: "Ejecución simulada", REJECTED: "Rechazado" };
-
-async function downloadEvidence(id: string) {
-  const response = await fetch(`${apiBaseUrl}/api/economy/evidence/${id}`, { credentials: "include", cache: "no-store" });
-  if (!response.ok) throw new ApiError((await response.json()).code, response.status);
-  saveDownload(await response.blob(), "comprobante-sintetico.txt");
-}
 
 const money = (cents: number) => tariffLabel(cents, "USD");
 const get = (row: FormData, name: string) => String(row.get(name) ?? "");
@@ -103,16 +98,11 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
           void action.run(() => downloadEvidence(file.id))}>Descargar {file.title}</button>)}
         {!row.verifiedAt && <details><summary>Subir comprobante de prueba</summary>
           {form("Guardar comprobante", values => void action.run(async () => {
-            const file = values.get("file");
-            if (!(file instanceof File) || file.size < 1 || file.size > 16384) throw new ApiError("ATTACHMENT_SIZE_INVALID", 400);
-            const content = btoa(String.fromCharCode(...new Uint8Array(await file.arrayBuffer())));
-            const title = "Comprobante sintético";
-            const identity = JSON.stringify([row.id, title, content]);
+            const file = await readEvidence(values.get("file"));
+            const identity = JSON.stringify([row.id, file]);
             const requestId = retries.current.get(identity) ?? crypto.randomUUID();
             retries.current.set(identity, requestId);
-            await request(`economy/receipts/${row.id}/evidence`, {
-              requestId, title, name: file.name, mediaType: file.type || "text/plain", data: content,
-            });
+            await request(`economy/receipts/${row.id}/evidence`, { ...file, requestId });
             retries.current.delete(identity);
           }), <label>Archivo .txt UTF-8 de hasta 16 KiB<input name="file" type="file" required accept=".txt,text/plain" /></label>)}
         </details>}

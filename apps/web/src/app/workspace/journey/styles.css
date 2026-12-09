@@ -17,7 +17,7 @@
 main:has(> .journey-shell) { padding: 0; }
 main:has(> .journey-shell) > .environment { margin: 0; padding: 7px 16px; font-size: 11px; }
 
-.journey-shell {
+:is(.journey-shell, .patient-portal) {
   --j-bg: #faf7f2;
   --j-surface: #fff;
   --j-subtle: #f3eee6;
@@ -47,7 +47,7 @@ main:has(> .journey-shell) > .environment { margin: 0; padding: 7px 16px; font-s
   font: 400 16px / 1.5 "Atkinson Hyperlegible Next", "Segoe UI", system-ui, sans-serif;
 }
 
-.journey-shell[data-theme="concentracion"] {
+:is(.journey-shell, .patient-portal)[data-theme="concentracion"] {
   --j-bg: #fbf9f5;
   --j-subtle: #f6f3ee;
   --j-sidebar: #fbf9f5;
@@ -62,7 +62,7 @@ main:has(> .journey-shell) > .environment { margin: 0; padding: 7px 16px; font-s
   --j-editor-width: 820px;
 }
 
-.journey-shell[data-theme="energia"] {
+:is(.journey-shell, .patient-portal)[data-theme="energia"] {
   --j-bg: #f9f5ef;
   --j-subtle: #f3ece2;
   --j-text: #1b2729;

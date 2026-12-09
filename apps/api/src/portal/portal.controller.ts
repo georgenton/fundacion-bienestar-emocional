@@ -9,6 +9,11 @@ import { PortalService } from "./portal.service.js";
 export class PortalController {
   constructor(private readonly portal: PortalService) {}
 
+  @Get("next-appointment")
+  nextAppointment(@Req() req: AuthenticatedRequest) {
+    return this.portal.nextAppointment(req.actor);
+  }
+
   @Get("preferences")
   preference(@Req() req: AuthenticatedRequest) { return this.portal.preferences(req.actor); }
 
