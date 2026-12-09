@@ -147,15 +147,22 @@ function PaymentReceipt({ receipt, obligation, request, refresh }: {
 }) {
   const action = useAction();
   const attempted = useRef(new Map<string, string>());
-  const applied = receipt.applications.filter(row => row.obligationId === obligation.id).reduce((sum, row) => sum + row.amountMinor, 0);
+  const appliedHere = receipt.applications.filter(row => row.obligationId === obligation.id)
+    .reduce((sum, row) => sum + row.amountMinor - row.refundedMinor, 0);
   const status = !receipt.verifiedAt ? waiting
-    : applied === 0 ? "Pago verificado · pendiente de aplicación"
-    : applied < receipt.amountMinor ? "Pago aplicado parcialmente" : "Pago aplicado";
-  return <article className={`patient-card patient-receipt ${applied > 0 ? "applied" : "pending"}`}>
+    : receipt.refundedMinor === receipt.amountMinor ? "Pago devuelto"
+    : receipt.refundedMinor > 0 ? "Pago con devolución parcial"
+    : receipt.appliedMinor === 0 ? "Pago verificado · pendiente de aplicación"
+    : receipt.appliedMinor < receipt.amountMinor ? "Pago aplicado parcialmente" : "Pago aplicado";
+  return <article className={`patient-card patient-receipt ${receipt.appliedMinor > 0 ? "applied" : "pending"}`}>
     <div role="status">
       <h3>{status}</h3>
-      <p className="patient-number">{portalMoney(receipt.amountMinor, receipt.currency)}</p>
     </div>
+    <dl className="patient-amounts">
+      <div><dt>Importe declarado</dt><dd className="patient-number">{portalMoney(receipt.amountMinor, receipt.currency)}</dd></div>
+      {receipt.verifiedAt && <div><dt>Aplicado a esta consulta</dt><dd className="patient-number">{portalMoney(appliedHere, receipt.currency)}</dd></div>}
+      {receipt.refundedMinor > 0 && <div><dt>Devuelto</dt><dd className="patient-number">{portalMoney(receipt.refundedMinor, receipt.currency)}</dd></div>}
+    </dl>
     <p className="patient-muted patient-reference">{receipt.reference}</p>
     {receipt.attachments.map(file => <button key={file.id} type="button" className="patient-button"
       disabled={action.busy} onClick={() => void action.run(() => downloadEvidence(file.id))}>

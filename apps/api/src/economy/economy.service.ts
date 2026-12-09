@@ -85,15 +85,30 @@ export class EconomyService {
           serviceName: appointment.serviceName, ...await balance(db, id) });
       }
 
-      const receipts = staff || patient ? await db.moneyReceipt.findMany({
+      const visibleObligations = new Set(rows.map(row => row.id));
+      const receiptRecords = staff || patient ? await db.moneyReceipt.findMany({
         where: staff ? {} : { payerId: actor.personId, obligationId: { in: rows.map(row => row.id) } },
         select: {
           id: true, obligationId: true, kind: true, amountMinor: true, currency: true, reference: true, verifiedAt: true,
           attachments: { select: { id: true, title: true } },
-          applications: { where: staff ? {} : { obligationId: { in: rows.map(row => row.id) } },
-            select: { id: true, obligationId: true, amountMinor: true } },
+          refunds: { where: { stage: "SIMULATED" }, select: { amountMinor: true } },
+          applications: { select: { id: true, obligationId: true, amountMinor: true,
+            refunds: { where: { stage: "SIMULATED" }, select: { amountMinor: true } },
+          } },
         }, orderBy: { createdAt: "desc" }, take: 100,
       }) : [];
+      const receipts = receiptRecords.map(({ refunds, applications, ...receipt }) => {
+        const movements = applications.map(({ refunds, ...application }) => ({ ...application,
+          refundedMinor: refunds.reduce((sum, item) => sum + item.amountMinor, 0),
+        }));
+        return { ...receipt,
+          refundedMinor: refunds.reduce((sum, item) => sum + item.amountMinor, 0),
+          appliedMinor: movements.reduce((sum, item) => sum + item.amountMinor - item.refundedMinor, 0),
+          // The owner may see totals for their receipt, while application details
+          // retain the existing obligation scope and never expose refund actors/reasons.
+          applications: movements.filter(item => staff || visibleObligations.has(item.obligationId)),
+        };
+      });
       const settlements = staff || professional ? await db.settlement.findMany({
         where: staff ? {} : { professionalId: actor.accountId, stage: { in: ["APPROVED", "SIMULATED"] } },
         select: { id: true, professionalId: true, ruleVersion: true, basisPoints: true, netMinor: true, currency: true,

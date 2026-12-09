@@ -89,10 +89,13 @@ async function checkMedia(page) {
   }));
 }
 
+function moneyText(cents) {
+  return new RegExp(`^USD\\s+${Math.floor(cents / 100)}[,.]${String(cents % 100).padStart(2, "0")}$`);
+}
+
 function portalBalance(page, cents) {
-  const dollars = cents === 2000 ? "20" : "10";
   return page.getByRole("region", { name: "Saldo de la consulta" }).locator("dd").last()
-    .filter({ hasText: new RegExp(`^USD\\s+${dollars}[,.]00$`) }).waitFor();
+    .filter({ hasText: moneyText(cents) }).waitFor();
 }
 
 try {
@@ -244,7 +247,7 @@ try {
   const apply = item.locator("form").filter({ has: button(finance, "Aplicar pago") });
   await apply.getByLabel("Aplicar a obligación").selectOption(obligation.id);
   await apply.getByLabel("Importe en centavos USD").fill("1000");
-  await submit(apply, finance, "Aplicar pago", "economy/commands");
+  const application = await submit(apply, finance, "Aplicar pago", "economy/commands");
   await patient.reload();
   await next.getByText(/^USD\s+10[,.]00$/).waitFor();
   await button(patient, "Mi cuenta").tap();
@@ -252,6 +255,53 @@ try {
   await portalBalance(patient, 1000);
   assert(await patient.evaluate(() => document.documentElement.scrollWidth === window.innerWidth));
   await capture(patient, "aplicado");
+
+  // Refund preparation and approval do not move money. Only execution changes
+  // the net application and the patient-visible status, including unused funds.
+  const paymentState = async (target, status, dueMinor, appliedMinor, refundedMinor) => {
+    const updated = patient.waitForResponse(response => response.url() === `${api}/api/economy` && response.request().method() === "GET");
+    await button(patient, "Actualizar cuenta").tap();
+    assert.equal((await updated).status(), 200);
+    await target.getByRole("heading", { name: status, exact: true }).waitFor();
+    await portalBalance(patient, dueMinor);
+    for (const [label, cents] of [["Importe declarado", 1000], ["Aplicado a esta consulta", appliedMinor]]) {
+      await target.locator("dt").filter({ hasText: new RegExp(`^${label}$`) }).locator("..").locator("dd")
+        .filter({ hasText: moneyText(cents) }).waitFor();
+    }
+    const returned = target.locator("dt").filter({ hasText: /^Devuelto$/ });
+    if (refundedMinor > 0) await returned.locator("..").locator("dd").filter({ hasText: moneyText(refundedMinor) }).waitFor();
+    else assert.equal(await returned.count(), 0);
+  };
+
+  const partialRefund = await command(finance, "REFUND", {
+    receiptId: result.id, applicationId: application.id, ...money(500), reason: "Devolución parcial ficticia del portal",
+  });
+  await paymentState(receipt, "Pago aplicado", 1000, 1000, 0);
+  await command(finance, "REFUND_APPROVE", { refundId: partialRefund.id });
+  await paymentState(receipt, "Pago aplicado", 1000, 1000, 0);
+  await command(finance, "REFUND_EXECUTE", { refundId: partialRefund.id });
+  await paymentState(receipt, "Pago con devolución parcial", 1500, 500, 500);
+
+  const remainingRefund = await command(finance, "REFUND", {
+    receiptId: result.id, applicationId: application.id, ...money(500), reason: "Devolución ficticia del importe restante",
+  });
+  await command(finance, "REFUND_APPROVE", { refundId: remainingRefund.id });
+  await command(finance, "REFUND_EXECUTE", { refundId: remainingRefund.id });
+  await paymentState(receipt, "Pago devuelto", 2000, 0, 1000);
+
+  const unusedReference = `SYN-SIN-APLICAR-${marker}`;
+  const unused = await command(patient, "DECLARE", {
+    kind: "PAYMENT", obligationId: obligation.id, ...money(1000), reference: unusedReference,
+  });
+  await command(finance, "VERIFY", { receiptId: unused.id, confirmed: true });
+  const unusedReceipt = patient.getByRole("article").filter({ hasText: unusedReference });
+  await paymentState(unusedReceipt, "Pago verificado · pendiente de aplicación", 2000, 0, 0);
+  const unusedRefund = await command(finance, "REFUND", {
+    receiptId: unused.id, ...money(1000), reason: "Devolución ficticia de un pago sin aplicar",
+  });
+  await command(finance, "REFUND_APPROVE", { refundId: unusedRefund.id });
+  await command(finance, "REFUND_EXECUTE", { refundId: unusedRefund.id });
+  await paymentState(unusedReceipt, "Pago devuelto", 2000, 0, 1000);
 
   phase = "acceso de video autorizado y retirada";
   const meet = "https://meet.google.com/fbe-ptal-syn";
@@ -270,7 +320,7 @@ try {
   await button(patient, "Actualizar cita").tap();
   await patient.getByText("No tiene citas confirmadas próximas.", { exact: true }).waitFor();
   assert.equal(await button(patient, "Entrar a la videoconsulta").count(), 0);
-  console.log("Portal móvil verificado: próxima cita, declaración idempotente de USD 10, comprobante, aplicación y saldo final de USD 10.");
+  console.log("Portal móvil verificado: próxima cita, declaración idempotente, comprobante, aplicación y devoluciones con saldos netos.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);
   if (process.env.FBE_PATIENT_DEBUG === "true") console.error(error.stack);

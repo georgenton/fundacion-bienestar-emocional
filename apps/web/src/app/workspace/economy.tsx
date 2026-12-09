@@ -12,8 +12,9 @@ export type Obligation = {
 };
 export type Receipt = {
   id: string; obligationId: string | null; kind: "PAYMENT" | "DONATION"; amountMinor: number; currency: string; reference: string; verifiedAt: string | null;
+  appliedMinor: number; refundedMinor: number;
   attachments: { id: string; title: string }[];
-  applications: { id: string; obligationId: string; amountMinor: number }[];
+  applications: { id: string; obligationId: string; amountMinor: number; refundedMinor: number }[];
 };
 type Stage = "PREPARED" | "APPROVED" | "SIMULATED" | "REJECTED";
 type Settlement = {

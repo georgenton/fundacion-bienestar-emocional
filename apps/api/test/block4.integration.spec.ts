@@ -178,12 +178,33 @@ describe("Finanzas y portal sintéticos con PostgreSQL", () => {
     expect(ok(await call("professionalB", "economy"), 200).settlements.some((row: { id: string }) => row.id === settlementId)).toBe(false);
 
     const terms = { receiptId, applicationId, reason: "Devolución simulada de prueba", ...usd(2001) };
+    const receiptView = async () => {
+      const overview = ok(await call("clinicalPatient", "economy"), 200);
+      const receipt = overview.receipts.find((row: { id: string }) => row.id === receiptId);
+      expect(receipt).not.toHaveProperty("refunds");
+      expect(receipt.applications[0]).not.toHaveProperty("refunds");
+      expect(JSON.stringify(receipt)).not.toContain(terms.reason);
+      expect(overview.refunds).toEqual([]);
+      return receipt;
+    };
+    const expectUnreturned = async () => expect(await receiptView()).toMatchObject({
+      amountMinor: 2501, appliedMinor: 2501, refundedMinor: 0,
+      applications: [{ id: applicationId, obligationId, amountMinor: 2501, refundedMinor: 0 }],
+    });
     const concurrent = await Promise.all([cmd("finance", "REFUND", terms), cmd("finance", "REFUND", terms)]);
     expect(concurrent.map(row => row.status).sort()).toEqual([201, 409]);
+    await expectUnreturned();
     ok(await cmd("finance", "REFUND_REJECT", { refundId: concurrent.find(row => row.status === 201)!.body.id }));
+    await expectUnreturned();
     const { id: refundId } = ok(await cmd("finance", "REFUND", terms));
+    await expectUnreturned();
     ok(await cmd("finance", "REFUND_APPROVE", { refundId }));
+    await expectUnreturned();
     ok(await cmd("finance", "REFUND_EXECUTE", { refundId }));
+    expect(await receiptView()).toMatchObject({
+      amountMinor: 2501, appliedMinor: 500, refundedMinor: 2001,
+      applications: [{ id: applicationId, obligationId, amountMinor: 2501, refundedMinor: 2001 }],
+    });
     const { id: adjustment } = ok(await cmd("finance", "SETTLEMENT", { professionalId, basisPoints: 7000 }));
     expect(await prisma.settlementLine.findFirst({ where: { settlementId: adjustment, refundId } }))
       .toMatchObject({ grossMinor: -2001, netMinor: -1001 });
@@ -191,6 +212,41 @@ describe("Finanzas y portal sintéticos con PostgreSQL", () => {
     expect(await prisma.settlement.findUnique({ where: { id: settlementId } })).toMatchObject({ netMinor: 1251, basisPoints: 5000 });
     expect(ok(await call("clinicalPatient", "economy"), 200).obligations.find((row: { id: string }) => row.id === obligationId))
       .toMatchObject({ dueMinor: 3500, appliedMinor: 500 });
+
+    const { id: unapplied } = ok(await cmd("clinicalPatient", "DECLARE", {
+      kind: "PAYMENT", obligationId, reference: `SYN-${marker}-UNAPPLIED-RETURN`, ...usd(700),
+    }));
+    ok(await cmd("finance", "VERIFY", { receiptId: unapplied, confirmed: true }));
+    const { id: unappliedRefund } = ok(await cmd("finance", "REFUND", {
+      receiptId: unapplied, reason: "Devolución de saldo sin aplicar", ...usd(700),
+    }));
+    ok(await cmd("finance", "REFUND_APPROVE", { refundId: unappliedRefund }));
+    ok(await cmd("finance", "REFUND_EXECUTE", { refundId: unappliedRefund }));
+    const afterReturn = ok(await call("clinicalPatient", "economy"), 200);
+    expect(afterReturn.receipts.find((row: { id: string }) => row.id === unapplied))
+      .toMatchObject({ amountMinor: 700, appliedMinor: 0, refundedMinor: 700, applications: [] });
+    expect(afterReturn.obligations.find((row: { id: string }) => row.id === obligationId))
+      .toMatchObject({ dueMinor: 3500, appliedMinor: 500 });
+
+    const otherBooking = await booking("RECEIPT-SCOPE", -3610);
+    const { id: otherObligation } = ok(await cmd("reception", "OBLIGATION", { appointmentId: otherBooking.id }));
+    const { id: allocatedElsewhere } = ok(await cmd("clinicalPatient", "DECLARE", {
+      kind: "PAYMENT", obligationId, reference: `SYN-${marker}-ALLOCATED-ELSEWHERE`, ...usd(1000),
+    }));
+    ok(await cmd("finance", "VERIFY", { receiptId: allocatedElsewhere, confirmed: true }));
+    const { id: otherApplication } = ok(await cmd("finance", "APPLY", {
+      receiptId: allocatedElsewhere, obligationId: otherObligation, ...usd(1000),
+    }));
+    expect(ok(await call("clinicalPatient", "economy"), 200).receipts.find((row: { id: string }) => row.id === allocatedElsewhere))
+      .toMatchObject({ appliedMinor: 1000, refundedMinor: 0,
+        applications: [{ id: otherApplication, obligationId: otherObligation, amountMinor: 1000, refundedMinor: 0 }],
+      });
+    await prisma.caseParticipant.updateMany({ where: { caseId: otherBooking.caseId }, data: { portalAccess: false } });
+    const scoped = ok(await call("clinicalPatient", "economy"), 200);
+    expect(scoped.receipts.find((row: { id: string }) => row.id === allocatedElsewhere))
+      .toMatchObject({ appliedMinor: 1000, refundedMinor: 0, applications: [] });
+    expect(JSON.stringify(scoped)).not.toContain(otherObligation);
+    expect(JSON.stringify(scoped)).not.toContain(otherApplication);
   });
 
   it("reprograma con saldo intacto y valida trabajos durables y retiro de video", async () => {
