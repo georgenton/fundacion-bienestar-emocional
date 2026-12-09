@@ -18,6 +18,12 @@ export class AppointmentsController {
     return this.appointments.list(request.actor, start, end, professional);
   }
 
+  @Get("journey")
+  @Header("Cache-Control", "no-store, private")
+  journey(@Req() request: AuthenticatedRequest, @Query("start") start: unknown, @Query("end") end: unknown) {
+    return this.appointments.journey(request.actor, start, end);
+  }
+
   @Post("hold")
   @Header("Cache-Control", "no-store, private")
   hold(@Req() request: AuthenticatedRequest, @Body() body: unknown) {

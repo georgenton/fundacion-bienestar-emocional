@@ -1,7 +1,7 @@
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeRole, appointmentScope, capabilities, caseActions, type ActorContext } from "@fbe/access-policy";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { activePeriod, activeRole, appointmentScope, capabilities, caseActions, type ActorContext } from "@fbe/access-policy";
 import { CancellationParty, Prisma, prisma, type Appointment, type AppointmentModality } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
@@ -41,6 +41,13 @@ function requireFuture(startsAt: Date, now: Date) {
       startsAt.getUTCSeconds() || startsAt.getUTCMilliseconds()) invalid("APPOINTMENT_START_INVALID");
 }
 
+function range(start: unknown, end: unknown) {
+  const startsAt = instant(start);
+  const endsAt = instant(end);
+  if (endsAt <= startsAt || endsAt.getTime() - startsAt.getTime() > 7 * 86_400_000) invalid("AGENDA_RANGE_INVALID");
+  return { startsAt, endsAt };
+}
+
 @Injectable()
 export class AppointmentsService {
   constructor(private readonly policy: AccessPolicyService) {}
@@ -50,9 +57,7 @@ export class AppointmentsService {
     if (!canManage && !actor.roleCodes.some(role => role === "PROFESSIONAL" || role === "PATIENT")) {
       await this.policy.requireCapability(actor, capability, "Appointment");
     }
-    const startsAt = instant(start);
-    const endsAt = instant(end);
-    if (endsAt <= startsAt || endsAt.getTime() - startsAt.getTime() > 7 * 86_400_000) invalid("AGENDA_RANGE_INVALID");
+    const { startsAt, endsAt } = range(start, end);
     const professionalId = professional === undefined ? undefined : uuid(professional);
     const now = new Date();
     const appointments = await prisma.appointment.findMany({
@@ -77,6 +82,52 @@ export class AppointmentsService {
       },
     });
     return { timezone, appointments };
+  }
+
+  async journey(actor: ActorContext, start: unknown, end: unknown) {
+    if (!actor.roleCodes.includes("PROFESSIONAL")) throw new ForbiddenException({ code: "CAPABILITY_REQUIRED" });
+    const { startsAt, endsAt } = range(start, end);
+    const now = new Date();
+    // The desk is always personal, even on accounts with other roles or administrative capabilities.
+    const ownSchedule = appointmentScope({ ...actor, roleCodes: ["PROFESSIONAL"], capabilities: [] }, now);
+    const records = await prisma.appointment.findMany({
+      where: { ...ownSchedule, careCase: { synthetic: true }, startsAt: { gte: startsAt, lt: endsAt } },
+      select: {
+        id: true, caseId: true, serviceName: true, modality: true, startsAt: true, endsAt: true,
+        durationMinutes: true, status: true, attendance: true,
+        careCase: { select: {
+          referenceCode: true,
+          participants: {
+            where: { kind: "PATIENT", ...activePeriod(now), person: { synthetic: true, archivedAt: null } },
+            select: { person: { select: { displayName: true } } }, take: 2,
+          },
+        } },
+        encounter: { select: {
+          status: true,
+          notes: {
+            where: {
+              authorId: actor.accountId, authorFunction: "TREATING_PROFESSIONAL",
+              status: { in: ["DRAFT", "RETURNED"] },
+              encounter: { careCase: { assignments: { some: {
+                accountId: actor.accountId, function: "TREATING_PROFESSIONAL", revokedAt: null,
+                ...activePeriod(now), allowedActions: { has: caseActions.recordRead },
+              } } } },
+            },
+            select: { id: true }, take: 1,
+          },
+        } },
+      },
+      orderBy: [{ startsAt: "asc" }, { id: "asc" }], take: 500,
+    });
+    await prisma.auditEvent.create({ data: {
+      actorAccountId: actor.accountId, action: "APPOINTMENT_LIST", resourceType: "Appointment",
+      decision: "ALLOWED", reasonCode: "IDENTITY_OR_ASSIGNMENT_SCOPE", context: { resultCount: records.length },
+    } });
+    return { appointments: records.map(({ careCase, encounter, ...item }) => ({
+      ...item, caseCode: careCase.referenceCode,
+      patientName: careCase.participants.length === 1 ? careCase.participants[0]!.person.displayName : null,
+      encounterStatus: encounter?.status ?? null, hasDraft: !!encounter?.notes.length,
+    })) };
   }
 
   hold(actor: ActorContext, body: unknown) {

@@ -17,6 +17,11 @@ let scanStatus = "not-run";
 
 // Only these literal journey phases may be printed; never echo an error payload.
 const browserPhases = {
+  "browser-journey": [
+    "sesiones y citas sintéticas", "jornada, preparación y nota en los tres temas",
+    "guardar, continuar, descartar y reabrir el caso correcto",
+    "concluir con documentación pendiente, validar y añadir adenda", "vista móvil con logo compacto",
+  ],
   "browser-block-2": [
     "abrir sesión de recepción", "configurar servicio, habilitación, horario y tarifa",
     "registrar persona sin cuenta, buscarla y abrir caso", "asignar profesional e invitar a la persona",
@@ -180,6 +185,8 @@ try {
   await run(process.execPath, ["scripts/verify-block3-browser.mjs"], env);
   phase = "browser-block-4";
   await run(process.execPath, ["scripts/verify-block4-browser.mjs"], env);
+  phase = "browser-journey";
+  await run(process.execPath, ["scripts/verify-journey-browser.mjs"], env);
 } catch {
   failure = phase;
 } finally {
@@ -204,5 +211,5 @@ if (failure || interrupted) {
   console.error(`Synthetic browser CI failed at ${interrupted ? "interrupted" : failure}${knownPhase ? `; UI phase: ${knownPhase}` : ""}. Private output scan: ${scanStatus}. Raw logs are not uploaded.`);
   process.exitCode = 1;
 } else {
-  console.log("Synthetic Chromium journeys passed against compiled API and web: blocks 2, 3 and 4, desktop and mobile viewport. Private output scan passed.");
+  console.log("Synthetic Chromium journeys passed against compiled API and web: blocks 2, 3, 4 and professional journey, desktop and mobile viewport. Private output scan passed.");
 }

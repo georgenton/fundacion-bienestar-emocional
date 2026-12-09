@@ -98,6 +98,7 @@ export function explain(error: unknown): string {
 export const timezone = "America/Guayaquil";
 const calendar = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
 const dateTime = new Intl.DateTimeFormat("es-EC", { dateStyle: "short", timeStyle: "short", timeZone: timezone });
+const clock = new Intl.DateTimeFormat("es-EC", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
 const shortTime = new Intl.DateTimeFormat("es-EC", { timeStyle: "short", timeZone: timezone });
 
 export function localDay(value: Date | string = new Date()) {
@@ -116,6 +117,7 @@ export function toInstant(local: string) {
 }
 
 export const dateLabel = (value: string) => dateTime.format(new Date(value));
+export const clockLabel = (value: string) => clock.format(new Date(value));
 export const timeLabel = (value: string) => shortTime.format(new Date(value));
 export const tariffLabel = (amount: number, currency = "USD") =>
   new Intl.NumberFormat("es-EC", { style: "currency", currency }).format(amount / 100);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, dateLabel, explain, modalities, type CaseSummary, type Catalog } from "../../lib/operations";
 import { Agenda } from "./agenda";
 import { CatalogPane } from "./catalog";
@@ -12,11 +12,19 @@ import { Practices } from "./clinical/practices";
 import { EconomyPane } from "./economy";
 import { ReminderInbox } from "./portal";
 
-type Pane = "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders";
-type SessionScope = { capabilities: string[]; roleCodes: string[] };
+import { Journey } from "./journey/journey";
+import type { Navigate } from "./journey/consultation";
+import { JourneyShell } from "./journey/shell";
+
+type Pane = "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders";
+type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const emptyCatalog: Catalog = { services: [], professionals: [], timezone: "America/Guayaquil" };
 
-export function Workspace({ onSessionError }: { onSessionError: (code: string) => void }) {
+export function Workspace({ onSessionError, signOut, name }: {
+  onSessionError: (code: string) => void; signOut: () => void; name: string;
+}) {
+  const guard = useRef<Navigate | null>(null);
+  const journeyHome = useRef<(() => void) | null>(null);
   const [scope, setScope] = useState<SessionScope>();
   const [pane, setPane] = useState<Pane>("cases");
   const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
@@ -42,7 +50,7 @@ export function Workspace({ onSessionError }: { onSessionError: (code: string) =
         const actor = await request<SessionScope>("me", undefined, controller.signal);
         if (controller.signal.aborted) return;
         setScope(actor);
-        setPane(actor.capabilities.includes("person:manage") ? "people" : "cases");
+        setPane(actor.roleCodes.includes("PROFESSIONAL") ? "journey" : actor.capabilities.includes("person:manage") ? "people" : "cases");
         const [visible, configuration] = await Promise.all([
           request<CaseSummary[]>("cases", undefined, controller.signal),
           actor.capabilities.includes("agenda:configure")
@@ -86,8 +94,21 @@ export function Workspace({ onSessionError }: { onSessionError: (code: string) =
     }
   }
 
-  if (!scope) return <section className="panel"><p role="status">{message || "Comprobando permisos…"}</p></section>;
+  function navigate(next: () => void) {
+    if (guard.current) guard.current(next);
+    else next();
+  }
+
+  const sessionHeader = <header className="workspace-title">
+    <div><p className="eyebrow">Fundación para el Bienestar Emocional</p><h1>Personas, casos y agenda</h1></div>
+    <div className="session"><span>{name}</span><button type="button" className="secondary" onClick={signOut}>Cerrar sesión</button></div>
+  </header>;
+  if (!scope) return <>{sessionHeader}
+    <section className="panel"><p role="status">{message || "Comprobando permisos…"}</p></section>
+  </>;
+  const professional = scope.roleCodes.includes("PROFESSIONAL");
   const links: [Pane, string][] = [
+    ...(professional ? [["journey", "Mi jornada"]] as [Pane, string][] : []),
     ...(canSeePeople ? [["people", "Personas"]] as [Pane, string][] : []),
     ["cases", "Casos"],
     ...(canSeeAgenda ? [["agenda", "Agenda"]] as [Pane, string][] : []),
@@ -98,12 +119,8 @@ export function Workspace({ onSessionError }: { onSessionError: (code: string) =
     ...(canConfigure ? [["catalog", "Configuración"]] as [Pane, string][] : []),
   ];
 
-  return (
-    <div className="workspace">
-      <nav aria-label="Módulos" className="workspace-nav">
-        {links.map(([id, label]) => <button key={id} type="button" aria-current={pane === id ? "page" : undefined}
-          className={pane === id ? "" : "secondary"} onClick={() => void selectPane(id)}>{label}</button>)}
-      </nav>
+  const content = <>
+      {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} /> : null}
       {message ? <p className="message" role="alert">{message}</p> : null}
       {pane === "people" && canSeePeople ? <People request={request} catalog={catalog} book={id => void selectPane("agenda", id)} /> : null}
       {pane === "cases" ? <CaseList request={request} cases={cases} /> : null}
@@ -114,8 +131,24 @@ export function Workspace({ onSessionError }: { onSessionError: (code: string) =
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
-    </div>
-  );
+  </>;
+
+  if (professional) return <JourneyShell links={links} pane={pane}
+    name={name} accountId={scope.accountId} signOut={() => navigate(signOut)} select={id => {
+      const target = links.find(([key]) => key === id);
+      if (id === "journey" && pane === "journey") navigate(() => journeyHome.current?.());
+      else if (target && target[0] !== pane) navigate(() => void selectPane(target[0]));
+    }}>
+    {pane === "journey" ? content : <div className="workspace journey-existing">{content}</div>}
+  </JourneyShell>;
+
+  return <>{sessionHeader}<div className="workspace">
+    <nav aria-label="Módulos" className="workspace-nav">
+      {links.map(([id, label]) => <button key={id} type="button" aria-current={pane === id ? "page" : undefined}
+        className={pane === id ? "" : "secondary"} onClick={() => void selectPane(id)}>{label}</button>)}
+    </nav>
+    {content}
+  </div></>;
 }
 
 type CaseOverview = CaseSummary & { openedAt: string; service: { name: string } | null };

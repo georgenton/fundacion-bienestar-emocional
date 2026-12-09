@@ -97,15 +97,25 @@ export class ClinicalRecordsService {
   }
 
   note(actor: ActorContext, caseId: string, encounterId: string, body: unknown) {
-    const narrative = text(object(body).narrative, 1, 8000);
+    const input = object(body);
+    const narrative = text(input.narrative, 1, 8000);
+    const draftId = input.draftId === undefined ? undefined : uuid(input.draftId);
     return audited(actor, "NOTE_CREATE", "Encounter", encounterId, () => clinicalTransaction(async (db, now) => {
       const assignment = await requireAssignment(db, actor, caseId, caseActions.noteWrite, now);
       const encounter = await db.encounter.findFirst({ where: {
         id: encounterId, caseId, careCase: { status: "OPEN" },
       } });
       if (!encounter) unavailable();
+      if (draftId) {
+        const existing = await db.clinicalNote.findUnique({ where: { id: draftId } });
+        if (existing) {
+          if (existing.encounterId !== encounterId || existing.authorId !== actor.accountId ||
+              existing.assignmentId !== assignment.id) unavailable();
+          return existing;
+        }
+      }
       const note = await db.clinicalNote.create({ data: {
-        encounterId, narrative, occurredAt: encounter.occurredAt, authorId: actor.accountId,
+        ...(draftId ? { id: draftId } : {}), encounterId, narrative, occurredAt: encounter.occurredAt, authorId: actor.accountId,
         assignmentId: assignment.id, authorFunction: assignment.function, practiceId: assignment.practiceId, templateVersion,
       } });
       await audit(db, actor, "NOTE_CREATE", "ClinicalNote", note.id);
