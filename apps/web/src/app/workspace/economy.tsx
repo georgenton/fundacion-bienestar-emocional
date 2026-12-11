@@ -95,7 +95,7 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
         <p>{money(row.amountMinor)} · {row.verifiedAt ? "Verificado manualmente" : "Declarado"}</p>
         {row.applications.map(entry => <p key={entry.id}>Aplicación {money(entry.amountMinor)} · {items.obligations.find(x => x.id === entry.obligationId)?.referenceCode ?? "Obligación"}</p>)}
         {row.attachments.map(file => <button key={file.id} type="button" className="secondary" onClick={() =>
-          void action.run(() => downloadEvidence(file.id))}>Descargar {file.title}</button>)}
+          void action.run(() => downloadEvidence(request, file.id))}>Descargar {file.title}</button>)}
         {!row.verifiedAt && <details><summary>Subir comprobante de prueba</summary>
           {form("Guardar comprobante", values => void action.run(async () => {
             const file = await readEvidence(values.get("file"));

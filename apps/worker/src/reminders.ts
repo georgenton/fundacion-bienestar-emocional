@@ -1,4 +1,4 @@
-import { activeAccount, activePeriod } from "@fbe/access-policy";
+import { activeAccount, activePeriod, foundationMembershipScope, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
 import { prisma, type Appointment, type Prisma } from "@fbe/database";
 
 const oneDay = 86_400_000;
@@ -7,10 +7,13 @@ const message = "Tiene una cita de prueba programada. Consulte su horario en el 
 function recipientScope(caseId: string, now: Date): Prisma.UserAccountWhereInput {
   return {
     ...activeAccount("PATIENT", now),
-    reminderPreference: { enabled: true },
-    person: { synthetic: true, archivedAt: null, participants: { some: {
-      caseId, kind: "PATIENT", portalAccess: true, ...activePeriod(now), careCase: { synthetic: true, status: "OPEN" },
-    } } },
+    reminderPreference: { enabled: true, centerId: FOUNDATION_CENTER_ID },
+    memberships: { some: { ...foundationMembershipScope,
+      person: { synthetic: true, archivedAt: null, participants: { some: {
+        caseId, centerId: FOUNDATION_CENTER_ID, kind: "PATIENT", portalAccess: true, ...activePeriod(now),
+        careCase: { synthetic: true, status: "OPEN" },
+      } } },
+    } },
   };
 }
 
@@ -45,7 +48,7 @@ export async function dispatchReminders() {
     const [instant] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
     const now = instant!.now;
     const jobs = await db.reminderJob.findMany({
-      where: { state: "READY", scheduledAt: { lte: now } }, orderBy: { scheduledAt: "asc" },
+      where: { state: "READY", scheduledAt: { lte: now }, appointment: { careCase: { centerId: FOUNDATION_CENTER_ID } } }, orderBy: { scheduledAt: "asc" },
       include: { appointment: true }, take: 40,
     });
     let delivered = 0;

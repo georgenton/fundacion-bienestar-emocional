@@ -6,6 +6,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { FOUNDATION_CENTER_ID } from "@fbe/access-policy";
 import { prisma } from "@fbe/database";
 import { CaseDeliveryWorker } from "@fbe/worker";
 import { closeAuthPool } from "../src/auth/auth.js";
@@ -82,6 +83,77 @@ describe("PostgreSQL identity and access demonstration", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: "ok", database: "reachable", syntheticDataOnly: true });
     expect(JSON.stringify(response.body)).not.toContain("postgresql://");
+  });
+
+  it("uses the Foundation membership and rejects another center for every API entry point", async () => {
+    const admin = fixtures.actors.operationsAdmin!;
+    const cookie = await authenticatedCookie(admin);
+    const http = request(app.getHttpServer());
+    const me = await http.get("/api/me").set("Cookie", cookie).set("X-FBE-Center", FOUNDATION_CENTER_ID);
+    expect(me.status).toBe(200);
+    expect(me.body).toMatchObject({ accountId: admin.accountId, centerId: FOUNDATION_CENTER_ID,
+      personId: admin.personId, roleCodes: ["OPERATIONS_ADMIN"] });
+    const center = await prisma.center.create({
+      data: { slug: "horizonte-sintetico", name: "Consultorio Horizonte sintético", kind: "INDEPENDENT_CENTER" },
+    });
+    try {
+      expect(center.status).toBe("DISABLED");
+      for (const path of ["/api/me", "/api/cases", "/api/economy", "/api/clinical/cases/" + fixtures.cases.caseA]) {
+        const denied = await http.get(path).set("Cookie", cookie).set("X-FBE-Center", center.id);
+        expect(denied.status).toBe(403);
+        expect(denied.body).toEqual({ code: "CENTER_NOT_AVAILABLE" });
+      }
+      for (const path of ["/api/auth/sign-in/email", "/api/invitations/activate"]) {
+        const denied = await http.post(path).set("Origin", "http://localhost:3000").set("X-FBE-Center", center.id).send({});
+        expect(denied.status).toBe(403);
+        expect(denied.body.code).toBe("CENTER_NOT_AVAILABLE");
+      }
+      await expect(prisma.center.update({ where: { id: center.id }, data: { status: "ACTIVE" } })).rejects.toThrow();
+      await expect(prisma.person.create({
+        data: { centerId: center.id, displayName: "Ficha fuera de la fundación", synthetic: true },
+      })).rejects.toThrow();
+      await expect(prisma.centerMembership.create({
+        data: { centerId: center.id, accountId: admin.accountId, personId: admin.personId },
+      })).rejects.toThrow();
+      const role = await prisma.role.findUniqueOrThrow({ where: { code: "OPERATIONS_ADMIN" } });
+      await expect(prisma.accountRole.create({
+        data: { centerId: center.id, accountId: admin.accountId, roleId: role.id },
+      })).rejects.toThrow();
+      expect((await new CaseDeliveryWorker().execute({
+        centerId: center.id, accountId: admin.accountId, caseId: fixtures.cases.caseA,
+      }))).toEqual({ delivered: false, reasonCode: "CENTER_NOT_AVAILABLE" });
+      expect((await http.get(`/api/clinical/cases/${fixtures.cases.caseA}`).set("Cookie", cookie)).status).toBe(404);
+    } finally {
+      await prisma.center.delete({ where: { id: center.id } });
+    }
+  });
+
+  it("revokes center access and case delivery without deactivating the global identity", async () => {
+    const patient = fixtures.actors.patient!;
+    const account = await prisma.userAccount.findUniqueOrThrow({ where: { id: patient.accountId } });
+    const cookie = await authenticatedCookie(patient);
+    const reception = await authenticatedCookie(fixtures.actors.reception!);
+    const http = request(app.getHttpServer());
+    const receptionView = () => http.get(`/api/people/${patient.personId}`).set("Cookie", reception);
+    const before = await prisma.authSession.count({ where: { userId: account.authUserId } });
+    const where = { centerId_accountId: { centerId: FOUNDATION_CENTER_ID, accountId: patient.accountId } };
+    await prisma.centerMembership.update({ where, data: { status: "REVOKED", revokedAt: new Date() } });
+    try {
+      const denied = await http.get("/api/cases").set("Cookie", cookie);
+      expect(denied.status).toBe(403);
+      expect(denied.body.code).toBe("CENTER_MEMBERSHIP_REQUIRED");
+      expect((await receptionView()).body).toMatchObject({
+        id: patient.personId, userAccount: { status: "ACTIVE" }, membershipStatus: "REVOKED",
+      });
+      expect((await prisma.userAccount.findUniqueOrThrow({ where: { id: patient.accountId } })).status).toBe("ACTIVE");
+      expect(await prisma.authSession.count({ where: { userId: account.authUserId } })).toBe(before);
+      expect(await new CaseDeliveryWorker().execute({ accountId: patient.accountId, caseId: fixtures.cases.caseA }))
+        .toEqual({ delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" });
+    } finally {
+      await prisma.centerMembership.update({ where, data: { status: "ACTIVE", revokedAt: null } });
+    }
+    expect((await http.get("/api/cases").set("Cookie", cookie)).status).toBe(200);
+    expect((await receptionView()).body.membershipStatus).toBe("ACTIVE");
   });
 
   it("limits a patient by identity and participation", async () => {

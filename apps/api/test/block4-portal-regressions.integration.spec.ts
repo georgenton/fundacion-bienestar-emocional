@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { caseActions } from "@fbe/access-policy";
+import { caseActions, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
 import { prisma } from "@fbe/database";
 import { dispatchReminders } from "@fbe/worker";
 import type { INestApplication } from "@nestjs/common";
@@ -132,6 +132,25 @@ describe("Regresiones del portal sobre PostgreSQL", () => {
       include: { delivery: true } });
     expect(denied).toHaveLength(2);
     expect(denied.every(job => job.state === "SKIPPED" && job.delivery === null)).toBe(true);
+  });
+
+  it("omite un aviso ya encolado cuando se revoca la membresía de destino", async () => {
+    const appointment = await booking(520);
+    ok(await call("patient", "portal/preferences", { enabled: true }));
+    const job = await prisma.reminderJob.findFirstOrThrow({
+      where: { appointmentId: appointment.id, accountId: patient.accountId },
+    });
+    expect(job.state).toBe("READY");
+    const where = { centerId_accountId: { centerId: FOUNDATION_CENTER_ID, accountId: patient.accountId } };
+    await prisma.centerMembership.update({ where, data: { status: "REVOKED", revokedAt: new Date() } });
+    try {
+      await dispatchReminders();
+      expect(await prisma.reminderJob.findUniqueOrThrow({ where: { id: job.id }, include: { delivery: true } }))
+        .toMatchObject({ state: "SKIPPED", attemptedAt: expect.any(Date), delivery: null });
+      expect((await call("patient", "portal/inbox")).status).toBe(403);
+    } finally {
+      await prisma.centerMembership.update({ where, data: { status: "ACTIVE", revokedAt: null } });
+    }
   });
 
   it("conserva el acceso de video al registrar asistencia y mantiene las denegaciones vigentes", async () => {

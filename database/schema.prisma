@@ -117,7 +117,66 @@ model AuthTwoFactor {
   @@map("twoFactor")
 }
 
+enum CenterKind {
+  FOUNDATION
+  INDEPENDENT_CENTER
+  PRIVATE_PRACTICE
+}
+
+enum CenterStatus {
+  DISABLED
+  ACTIVE
+}
+
+enum CenterMembershipStatus {
+  ACTIVE
+  REVOKED
+}
+
+model Center {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug        String       @unique
+  name        String
+  kind        CenterKind
+  status      CenterStatus @default(DISABLED)
+  createdAt   DateTime     @default(now())
+  memberships CenterMembership[]
+  people Person[]
+  cases CareCase[]
+  services ServiceDefinition[]
+  consentTemplates ConsentTemplate[]
+  practices Practice[]
+  invitations AccountInvitation[]
+  auditEvents AuditEvent[]
+  receipts MoneyReceipt[]
+  settlements Settlement[]
+  financeCommands FinanceCommand[]
+  agendaRequests AgendaRequest[]
+  professionalHours ProfessionalHours[]
+  professionalAbsences ProfessionalAbsence[]
+  reminderPreferences ReminderPreference[]
+}
+
+model CenterMembership {
+  centerId  String                 @db.Uuid
+  accountId String                 @db.Uuid
+  personId  String                 @db.Uuid
+  status    CenterMembershipStatus @default(ACTIVE)
+  createdAt DateTime               @default(now()) @db.Timestamptz(6)
+  revokedAt DateTime?              @db.Timestamptz(6)
+  center    Center                 @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  account   UserAccount            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  person    Person                 @relation(fields: [centerId, personId], references: [centerId, id], onDelete: Restrict)
+  roles     AccountRole[]
+
+  @@id([centerId, accountId])
+  @@unique([centerId, personId])
+  @@index([accountId])
+}
+
 model Person {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   displayName  String
   contactEmail String?
@@ -126,6 +185,7 @@ model Person {
   createdAt    DateTime            @default(now())
   updatedAt    DateTime            @updatedAt
   userAccount  UserAccount?
+  memberships CenterMembership[]
   participants CaseParticipant[]
   invitations  AccountInvitation[]
 
@@ -136,11 +196,14 @@ model Person {
   paymentReceipts MoneyReceipt[]
 
   @@index([contactEmail])
+
+  @@unique([centerId, id])
 }
 
 model UserAccount {
   id                   String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   authUserId           String                @unique
+  // Vínculo histórico de la Fundación. El alcance de sesión se resuelve por membresía.
   personId             String                @unique @db.Uuid
   status               AccountStatus         @default(INVITED)
   mfaRequired          Boolean               @default(false)
@@ -150,6 +213,7 @@ model UserAccount {
   authUser             AuthUser              @relation(fields: [authUserId], references: [id], onDelete: Restrict)
   person               Person                @relation(fields: [personId], references: [id], onDelete: Restrict)
   roles                AccountRole[]
+  memberships          CenterMembership[]
   assignments          CaseAssignment[]
   auditEvents          AuditEvent[]
   sentInvitations      AccountInvitation[]   @relation("InvitationSender")
@@ -195,6 +259,8 @@ model Role {
 }
 
 model AccountInvitation {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tokenDigest        String      @unique
   email              String
@@ -208,7 +274,7 @@ model AccountInvitation {
   role               Role        @relation(fields: [roleId], references: [id], onDelete: Restrict)
   invitedBy          UserAccount @relation("InvitationSender", fields: [invitedByAccountId], references: [id], onDelete: Restrict)
 
-  person Person? @relation(fields: [personId], references: [id], onDelete: Restrict)
+  person Person? @relation(fields: [centerId, personId], references: [centerId, id], onDelete: Restrict)
 
   @@index([personId])
   @@index([email])
@@ -232,6 +298,7 @@ model RoleCapability {
 }
 
 model AccountRole {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
   accountId String      @db.Uuid
   roleId    String      @db.Uuid
   startsAt  DateTime    @default(now())
@@ -239,13 +306,17 @@ model AccountRole {
   account   UserAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   role      Role        @relation(fields: [roleId], references: [id], onDelete: Restrict)
 
-  @@id([accountId, roleId, startsAt])
+  membership CenterMembership @relation(fields: [centerId, accountId], references: [centerId, accountId], onDelete: Cascade)
+
+  @@id([centerId, accountId, roleId, startsAt])
   @@index([accountId, startsAt, endsAt])
 }
 
 model CareCase {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  referenceCode       String               @unique
+  referenceCode       String
   status              CaseStatus           @default(OPEN)
   synthetic           Boolean              @default(true)
   openedAt            DateTime             @default(now())
@@ -256,15 +327,19 @@ model CareCase {
   assignments         CaseAssignment[]
   serviceId           String?              @db.Uuid
   modality            AppointmentModality?
-  service             ServiceDefinition?   @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  service             ServiceDefinition?   @relation(fields: [centerId, serviceId], references: [centerId, id], onDelete: Restrict)
   appointments        Appointment[]
   consents            ConsentRecord[]
   encounters          Encounter[]
   files               PrivateAttachment[]
   informationRequests InformationRequest[]
+
+  @@unique([centerId, id])
+  @@unique([centerId, referenceCode])
 }
 
 model CaseParticipant {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
   id           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   caseId       String          @db.Uuid
   personId     String          @db.Uuid
@@ -272,8 +347,8 @@ model CaseParticipant {
   portalAccess Boolean         @default(false)
   startsAt     DateTime        @default(now())
   endsAt       DateTime?
-  careCase     CareCase        @relation(fields: [caseId], references: [id], onDelete: Restrict)
-  person       Person          @relation(fields: [personId], references: [id], onDelete: Restrict)
+  careCase     CareCase        @relation(fields: [centerId, caseId], references: [centerId, id], onDelete: Restrict)
+  person       Person          @relation(fields: [centerId, personId], references: [centerId, id], onDelete: Restrict)
 
   @@unique([caseId, personId, kind])
   @@index([personId, startsAt, endsAt])
@@ -299,6 +374,8 @@ model CaseAssignment {
 }
 
 model AuditEvent {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id             BigInt        @id @default(autoincrement())
   actorAccountId String?       @db.Uuid
   action         String
@@ -341,6 +418,8 @@ enum CancellationParty {
 }
 
 model ServiceDefinition {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name            String
   enabled         Boolean               @default(true)
@@ -352,6 +431,8 @@ model ServiceDefinition {
   tariffs         ServiceTariff[]
   cases           CareCase[]
   appointments    Appointment[]
+
+  @@unique([centerId, id])
 }
 
 model ServiceProfessional {
@@ -365,6 +446,8 @@ model ServiceProfessional {
 }
 
 model ProfessionalHours {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   professionalId String      @db.Uuid
   weekday        Int
   opensMinute    Int
@@ -375,6 +458,8 @@ model ProfessionalHours {
 }
 
 model ProfessionalAbsence {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   professionalId String      @db.Uuid
   startsAt       DateTime    @db.Timestamptz(3)
@@ -440,6 +525,8 @@ model Appointment {
 }
 
 model AgendaRequest {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   actorId     String      @db.Uuid
   key         String
   fingerprint String
@@ -461,6 +548,8 @@ enum ConsentMedium {
 }
 
 model ConsentTemplate {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   purpose   ConsentPurpose
   version   Int
@@ -468,7 +557,7 @@ model ConsentTemplate {
   createdAt DateTime        @default(now()) @db.Timestamptz(3)
   evidence  ConsentRecord[]
 
-  @@unique([purpose, version])
+  @@unique([centerId, purpose, version])
 }
 
 model ConsentRecord {
@@ -581,6 +670,8 @@ enum PracticeState {
 }
 
 model Practice {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                 String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   internId           String              @db.Uuid
   supervisorId       String              @db.Uuid
@@ -765,6 +856,8 @@ model Obligation {
 }
 
 model MoneyReceipt {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   obligationId String? @db.Uuid
   payerId String @db.Uuid
@@ -777,7 +870,7 @@ model MoneyReceipt {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   verifiedAt DateTime? @db.Timestamptz(3)
   obligation Obligation? @relation(fields: [obligationId], references: [id], onDelete: Restrict)
-  payer Person @relation(fields: [payerId], references: [id], onDelete: Restrict)
+  payer Person @relation(fields: [centerId, payerId], references: [centerId, id], onDelete: Restrict)
   applications PaymentApplication[]
   refunds PaymentRefund[]
   attachments PrivateAttachment[]
@@ -833,6 +926,8 @@ model PaymentRefund {
 }
 
 model Settlement {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   professionalId String @db.Uuid
   preparedById String @db.Uuid
@@ -864,6 +959,8 @@ model SettlementLine {
 }
 
 model FinanceCommand {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   actorId String @db.Uuid
   key String
   fingerprint String
@@ -879,6 +976,8 @@ enum ReminderState {
 }
 
 model ReminderPreference {
+  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   accountId String @id @db.Uuid
   enabled Boolean
   updatedAt DateTime @db.Timestamptz(3)

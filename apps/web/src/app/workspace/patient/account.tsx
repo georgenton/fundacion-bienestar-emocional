@@ -165,7 +165,7 @@ function PaymentReceipt({ receipt, obligation, request, refresh }: {
     </dl>
     <p className="patient-muted patient-reference">{receipt.reference}</p>
     {receipt.attachments.map(file => <button key={file.id} type="button" className="patient-button"
-      disabled={action.busy} onClick={() => void action.run(() => downloadEvidence(file.id))}>
+      disabled={action.busy} onClick={() => void action.run(() => downloadEvidence(request, file.id))}>
       Descargar {file.title.toLowerCase()}
     </button>)}
     {!receipt.verifiedAt && <details>

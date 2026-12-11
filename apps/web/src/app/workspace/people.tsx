@@ -12,7 +12,14 @@ type Assignment = {
   account: { id: string; person: { displayName: string } };
 };
 type CaseDetail = CaseSummary & { service: { name: string } | null; assignments: Assignment[] };
-type PersonDetail = Person & { cases: CaseDetail[] };
+type PersonDetail = Person & { cases: CaseDetail[]; membershipStatus: "ACTIVE" | "REVOKED" | null };
+
+function accessLabel(person: PersonDetail) {
+  if (!person.userAccount) return "Sin cuenta";
+  if (person.userAccount.status !== "ACTIVE") return "Cuenta vinculada · Inactiva";
+  if (person.membershipStatus === "REVOKED") return "Cuenta vinculada · Membresía revocada";
+  return person.membershipStatus === "ACTIVE" ? "Cuenta vinculada · Activa" : "Cuenta vinculada · Sin acceso al centro";
+}
 
 export function People({ request, catalog, book }: {
   request: Requester; catalog: Catalog; book: (caseId: string) => void;
@@ -105,7 +112,7 @@ function PersonCard({ person, catalog, request, refresh, book }: {
       <h2>{person.displayName}</h2>
       <dl className="facts">
         <div><dt>Contacto</dt><dd>{person.contactEmail ?? "Sin correo"}</dd></div>
-        <div><dt>Acceso</dt><dd>{person.userAccount ? `Cuenta vinculada · ${person.userAccount.status === "ACTIVE" ? "Activa" : "Inactiva"}` : "Sin cuenta"}</dd></div>
+        <div><dt>Acceso</dt><dd>{accessLabel(person)}</dd></div>
       </dl>
       {!person.userAccount ? (
         <details className="action-details">

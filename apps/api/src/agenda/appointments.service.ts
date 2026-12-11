@@ -91,7 +91,7 @@ export class AppointmentsService {
     // The desk is always personal, even on accounts with other roles or administrative capabilities.
     const ownSchedule = appointmentScope({ ...actor, roleCodes: ["PROFESSIONAL"], capabilities: [] }, now);
     const records = await prisma.appointment.findMany({
-      where: { ...ownSchedule, careCase: { synthetic: true }, startsAt: { gte: startsAt, lt: endsAt } },
+      where: { ...ownSchedule, careCase: { synthetic: true, centerId: actor.centerId }, startsAt: { gte: startsAt, lt: endsAt } },
       select: {
         id: true, caseId: true, serviceName: true, modality: true, startsAt: true, endsAt: true,
         durationMinutes: true, status: true, attendance: true,

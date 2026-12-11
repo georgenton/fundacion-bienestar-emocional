@@ -5,11 +5,13 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { prisma } from "@fbe/database";
 import { chromium, devices } from "playwright";
 
 const web = process.env.WEB_ORIGIN ?? "http://localhost:3000";
 const api = process.env.BETTER_AUTH_URL ?? "http://localhost:3001";
 assert([web, api].every(value => /^http:\/\/localhost:\d+$/.test(value)) && process.env.SYNTHETIC_DATA_ONLY === "true");
+assert(process.env.APP_ENV !== "production" && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(process.env.DATABASE_URL).hostname));
 const evidence = process.env.FBE_JOURNEY_EVIDENCE_DIR;
 const fixture = JSON.parse(await readFile(process.env.FBE_JOURNEY_FIXTURE ?? ".local/demo-credentials.json", "utf8"));
 assert(fixture.synthetic);
@@ -340,11 +342,51 @@ try {
   await button(professional, "Descartar cambios").click();
   await button(professional, `Continuar borrador · ${care.referenceCode} · 14:00`).click();
   assert.equal(await note(professional).inputValue(), concurrentText);
-  console.log("Jornada sintética verificada contra la API: temas, teclado, móvil, borrador, reintento, concurrencia, cierre y adendas.");
+  phase = "revocación de membresía con el expediente abierto";
+  const me = await call(professional, "me");
+  assert.equal(me.accountId, proId);
+  // Only touch the synthetic fixture in the same local database as this journey.
+  await prisma.appointment.findFirstOrThrow({
+    where: { id: raceAppointment.id, professionalId: proId, careCase: { synthetic: true, centerId: me.centerId } },
+    select: { id: true },
+  });
+  const membership = { centerId: me.centerId, accountId: proId, personId: me.personId };
+  const revokedAt = new Date();
+  const revoked = await prisma.centerMembership.updateMany({
+    where: { ...membership, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt },
+  });
+  assert.equal(revoked.count, 1);
+  try {
+    await note(professional).fill("Prueba sintética que no debe guardarse tras retirar la membresía.");
+    const denied = professional.waitForResponse(response =>
+      response.url() === `${api}/api/${path}/notes/${concurrent.id}` && response.request().method() === "POST");
+    await button(professional, "Guardar borrador").click();
+    const response = await denied;
+    assert.equal(response.status(), 403);
+    assert.equal((await response.json()).code, "CENTER_MEMBERSHIP_REQUIRED");
+    await professional.getByRole("alert").filter({ hasText: /membresía en este centro no está activa/i }).waitFor();
+    assert.equal(await professional.locator(".journey-consultation, #session-note").count(), 0);
+    assert.equal(await professional.getByText(attendee.patientName, { exact: true }).count(), 0);
+    assert.equal(await professional.getByText(priorText, { exact: true }).count(), 0);
+    await button(professional, "Cerrar sesión").waitFor();
+  } finally {
+    const restored = await prisma.centerMembership.updateMany({
+      where: { ...membership, status: "REVOKED", revokedAt }, data: { status: "ACTIVE", revokedAt: null },
+    });
+    assert.equal(restored.count, 1);
+  }
+  await button(professional, "Volver a comprobar el acceso").click();
+  await heading(professional, "Mi jornada").waitFor();
+  assert.equal((await call(professional, "me")).accountId, proId);
+  const recovered = (await call(professional, path)).encounters.find(item => item.appointmentId === raceAppointment.id);
+  assert.equal(recovered.notes[0].narrative, concurrentText);
+  assert.equal(recovered.notes[0].version, concurrent.version);
+  console.log("Jornada sintética verificada contra la API: temas, teclado, móvil, borrador, reintento, concurrencia, cierre, adendas y revocación.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);
   if (process.env.FBE_JOURNEY_DEBUG === "true") console.error(error.stack);
   process.exitCode = 1;
 } finally {
   await browser.close();
+  await prisma.$disconnect();
 }

@@ -21,7 +21,7 @@ export class PeopleCasesService {
     const term = query === undefined ? "" : text(query, 0, 120);
     const people = await prisma.person.findMany({
       where: {
-        synthetic: true, archivedAt: null,
+        centerId: actor.centerId, synthetic: true, archivedAt: null,
         ...(term ? { OR: [
           { displayName: { contains: term, mode: "insensitive" as const } },
           { contactEmail: { contains: term, mode: "insensitive" as const } },
@@ -39,9 +39,10 @@ export class PeopleCasesService {
   async person(actor: ActorContext, id: string) {
     await this.policy.requireCapability(actor, capabilities.personManage, "Person", id);
     const person = await prisma.person.findFirst({
-      where: { id, archivedAt: null, synthetic: true },
+      where: { id, centerId: actor.centerId, archivedAt: null, synthetic: true },
       select: {
         ...personSummary,
+        memberships: { where: { centerId: actor.centerId }, select: { status: true } },
         participants: {
           where: { kind: "PATIENT", careCase: { synthetic: true } },
           orderBy: { startsAt: "desc" },
@@ -63,8 +64,9 @@ export class PeopleCasesService {
     });
     if (!person) throw personNotAvailable();
     await this.policy.recordOperation(prisma, actor, capabilities.personManage, "PERSON_READ", "Person", id);
-    const { participants, ...record } = person;
-    return { ...record, cases: participants.map(({ careCase }) => careCase) };
+    const { participants, memberships, ...record } = person;
+    return { ...record, membershipStatus: memberships[0]?.status ?? null,
+      cases: participants.map(({ careCase }) => careCase) };
   }
 
   async createPerson(actor: ActorContext, body: unknown) {
