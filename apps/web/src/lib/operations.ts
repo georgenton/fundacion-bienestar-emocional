@@ -22,6 +22,11 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 
 const errors: Record<string, string> = {
   CAPABILITY_REQUIRED: "Su perfil no permite esta operación.",
+  CENTER_CREATION_FORBIDDEN: "Su cuenta no tiene autorización de plataforma para configurar centros.",
+  CENTER_SETUP_INVALID: "Revise el identificador, el nombre y la apariencia del centro.",
+  CENTER_SETUP_CONFLICT: "El identificador ya está en uso. Corrija el identificador para crear otro centro.",
+  INVITATION_REQUEST_CONFLICT: "Ya existe un envío con otra configuración o dejó de estar disponible. Revise las invitaciones del centro.",
+  INVITATION_NOT_AVAILABLE: "La invitación ya no está pendiente en este centro.",
   AUTHENTICATION_REQUIRED: "La sesión expiró. Inicie sesión de nuevo.",
   CENTER_MEMBERSHIP_REQUIRED: "Su membresía en este centro no está activa.",
   ACCOUNT_INACTIVE: "La cuenta ya no tiene una sesión activa.",

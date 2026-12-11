@@ -9,6 +9,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { caseActions, FOUNDATION_CENTER_ID as foundation } from "@fbe/access-policy";
 import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
+import { verifyCenterSetup } from "./verify-center-setup.mjs";
 
 const web = process.env.WEB_ORIGIN;
 const api = process.env.BETTER_AUTH_URL;
@@ -176,16 +177,30 @@ try {
   assert.equal(await runtime.person.count(), 0);
 
   phase = "compiled services and MFA";
+  await prisma.centerProvisioner.create({ data: { accountId: actors.professionalB.accountId } });
   const standalone = resolve("apps/web/.next/standalone/apps/web");
   await cp(resolve("apps/web/.next/static"), resolve(standalone, ".next/static"), { recursive: true });
   await cp(resolve("apps/web/public"), resolve(standalone, "public"), { recursive: true });
-  const env = { ...process.env, DATABASE_URL: trialUrl.toString(), FBE_TRIAL_RUNTIME_URL: "",
+  const outbox = resolve(privateDirectory, "trial-outbox");
+  const env = { ...process.env, APP_ENV: "development", DATABASE_URL: trialUrl.toString(), FBE_TRIAL_RUNTIME_URL: "",
     FBE_CENTER_TRIAL: "true", NODE_ENV: "production", API_PORT: new URL(api).port,
-    FBE_PRIVATE_ATTACHMENTS_DIR: resolve(privateDirectory, "trial-attachments") };
-  processFor(["dist/main.js"], env, resolve("apps/api"));
+    FBE_PRIVATE_ATTACHMENTS_DIR: resolve(privateDirectory, "trial-attachments"),
+    FBE_INVITATION_OUTBOX_DIR: outbox };
   processFor([resolve(standalone, "server.js")], { ...env, HOSTNAME: "127.0.0.1", PORT: new URL(web).port });
+  processFor(["dist/main.js"], { ...env, FBE_CENTER_TRIAL: "false" }, resolve("apps/api"));
+  const ordinary = children.at(-1);
   await Promise.all([ready(web), ready(`${api}/health`)]);
   browser = await chromium.launch();
+  const closed = await login(actors.professionalB);
+  assert.deepEqual(await call(closed, null, "center-setup/access"), { allowed: false });
+  await call(closed, null, "center-setup", {}, 403);
+  assert.deepEqual((await call(closed, null, "me/centers")).map(item => item.id), [foundation]);
+  await call(closed, horizon, "me", undefined, 403);
+  await closed.context().close();
+  ordinary.child.kill();
+  await ordinary.done;
+  processFor(["dist/main.js"], env, resolve("apps/api"));
+  await ready(`${api}/health`);
   const [desk, accounting, clinician, exclusive, admin] = await Promise.all([
     login(reception, f.name), login(finance, f.name), login(shared, f.name), login(actors.professionalB),
     login(actors.operationsAdmin, f.name),
@@ -469,6 +484,11 @@ try {
     await prisma.$disconnect();
   `], env), 0);
   assert.equal(await prisma.reminderJob.count({ where: { appointmentId: b.booking.id, state: "SKIPPED" } }), 1);
+  phase = "setup wizard, invitation linkage and single-person practice";
+  await verifyCenterSetup({
+    actors, admin, exclusive, desk, clinician, browser, web, api, call, button, select, evidence, outbox,
+    foundationName: f.name, foundationCase: a.care.id, foundationDraft: revised,
+  });
   await prisma.userAccount.update({ where: { id: shared.accountId }, data: { status: "DISABLED", disabledAt: new Date() } });
   await call(clinician, foundation, "me", undefined, 401);
   await call(clinician, horizon, "me", undefined, 401);

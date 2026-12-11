@@ -14,7 +14,9 @@ export async function deliverInvitation(message: InvitationMessage): Promise<voi
     return;
   }
 
-  const outbox = resolve(process.cwd(), ".local", "invitation-outbox");
+  const outbox = config.appEnv === "development" && process.env.FBE_INVITATION_OUTBOX_DIR
+    ? resolve(process.env.FBE_INVITATION_OUTBOX_DIR)
+    : resolve(process.cwd(), ".local", "invitation-outbox");
   await mkdir(outbox, { recursive: true, mode: 0o700 });
   const fileName = `${createHash("sha256").update(message.email).digest("hex")}.json`;
   await writeFile(

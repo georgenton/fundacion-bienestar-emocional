@@ -26,12 +26,15 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
   center: CenterOption; centerSelector: ReactNode;
 }) {
   const appearance = useAppearance(accountId);
+  const brand = center.setup?.brandName ?? center.name;
+  const markStyle = center.setup ? { borderColor: center.setup.brandColor } : undefined;
+  const monogram = center.setup ? "trial-monogram center-monogram" : "trial-monogram";
 
   return <div className="journey-shell" data-theme={appearance.theme}>
     <header className="journey-toolbar">
       <span className="journey-mobile-brand">{center.slug === "fundacion"
         ? <img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} />
-        : <strong className="trial-monogram" title={center.name}>{centerMark(center.name)}</strong>}</span>
+        : <strong className={monogram} style={markStyle} title={brand} aria-label={brand}>{centerMark(brand)}</strong>}</span>
       <AppearanceChoices {...appearance} className="journey-themes" />
       <div className="journey-account"><span>{name}</span><button type="button" onClick={signOut}>Cerrar sesión</button></div>
     </header>
@@ -42,8 +45,8 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
             <img className="journey-logo" src="/fundacion/logotipo.png" width={176} height={85} alt={foundationName} />
             <img className="journey-mark" src="/fundacion/colibri.png" width={44} height={44} alt={foundationName} />
           </> : <>
-            <strong className="journey-logo trial-mark">{center.name}</strong>
-            <strong className="journey-mark trial-monogram" title={center.name}>{centerMark(center.name)}</strong>
+            <strong className="journey-logo trial-mark" style={markStyle}>{brand}</strong>
+            <strong className={`journey-mark ${monogram}`} style={markStyle} title={brand} aria-label={brand}>{centerMark(brand)}</strong>
           </>}
         </div>
         <nav aria-label="Módulos" className="journey-nav">

@@ -156,6 +156,26 @@ model Center {
   professionalHours ProfessionalHours[]
   professionalAbsences ProfessionalAbsence[]
   reminderPreferences ReminderPreference[]
+  setup CenterSetup?
+}
+
+model CenterProvisioner {
+  accountId String @id @db.Uuid
+  account UserAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+}
+
+model CenterSetup {
+  centerId String @id @db.Uuid
+  ownerId String @db.Uuid
+  brandName String
+  brandColor String
+  timezone String @default("America/Guayaquil")
+  currency String @default("USD")
+  fingerprint String
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  owner CenterMembership @relation(fields: [centerId, ownerId], references: [centerId, accountId], onDelete: Restrict)
+
+  @@unique([centerId, ownerId])
 }
 
 model CenterMembership {
@@ -169,6 +189,8 @@ model CenterMembership {
   account   UserAccount            @relation(fields: [accountId], references: [id], onDelete: Cascade)
   person    Person                 @relation(fields: [centerId, personId], references: [centerId, id], onDelete: Restrict)
   roles     AccountRole[]
+  ownedSetup CenterSetup?
+  acceptedInvitations AccountInvitation[]
 
   @@id([centerId, accountId])
   @@unique([centerId, personId])
@@ -210,6 +232,7 @@ model Person {
 }
 
 model UserAccount {
+  provisioner CenterProvisioner?
   id                   String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   authUserId           String                @unique
   // Vínculo histórico de la Fundación. El alcance de sesión se resuelve por membresía.
@@ -268,6 +291,12 @@ model Role {
 }
 
 model AccountInvitation {
+  revokedAt DateTime?
+  acceptedById String? @db.Uuid
+  acceptedBy CenterMembership? @relation(fields: [centerId, acceptedById], references: [centerId, accountId], onDelete: Restrict)
+  requestKey String? @db.Uuid
+  fingerprint String?
+  @@unique([centerId, invitedByAccountId, requestKey])
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid

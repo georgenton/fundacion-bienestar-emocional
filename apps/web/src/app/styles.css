@@ -136,3 +136,38 @@ input[type="checkbox"] { width: auto; }
   border-inline-start: 4px solid #6c4eb5;
   padding-inline-start: .5rem;
 }
+.setup-panel { max-width: 54rem; margin: 2rem auto; }
+.setup-panel form { max-width: 100%; }
+.setup-panel h2:focus { outline: none; }
+.setup-steps { display: flex; flex-wrap: wrap; gap: .5rem 1.55rem; padding-inline-start: 1.5rem; }
+.setup-steps li { padding-inline-start: .1rem; }
+.setup-steps [aria-current="step"] { text-decoration: underline; font-weight: 750; text-underline-offset: .3rem; }
+.setup-actions, .setup-themes { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.setup-actions { margin-block: .8rem; }
+.setup-themes button[aria-pressed="true"] { outline: 2px solid #286a48; outline-offset: 2px; }
+.setup-panel input[type="color"] { inline-size: 5.75rem; block-size: 2.75rem; padding: .3rem; }
+.setup-panel fieldset, .setup-invitations li { min-width: 0; }
+.setup-panel .setup-choice { display: flex; align-items: baseline; gap: .6rem; }
+.setup-choice input { width: auto; align-self: center; }
+.setup-previews.journey-shell { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .75rem; min-height: auto; padding: .65rem; }
+.setup-preview { margin: 0; padding: .85rem; border: 2px solid; border-radius: .65rem; display: grid; gap: .5rem; overflow-wrap: anywhere; }
+.setup-preview strong { align-self: end; }
+.setup-preview .trial-monogram, .center-monogram {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border: 2px solid;
+  border-radius: .4rem;
+}
+.setup-summary { display: grid; grid-template-columns: minmax(7rem, 1fr) 3fr; gap: .65rem; overflow-wrap: anywhere; }
+.setup-summary dt { font-weight: 700; }
+.setup-summary dd { margin: 0; }
+.setup-link { display: inline-block; margin-block: .4rem; font-weight: 700; }
+.setup-invitations li { margin-block: .5rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; overflow-wrap: anywhere; }
+.setup-secret { overflow-wrap: anywhere; }
+@media (max-width: 550px) {
+  .setup-panel { margin-block: 1rem; }
+  .setup-steps { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.3rem; }
+  .setup-previews.journey-shell { grid-template-columns: 1fr 1fr; }
+}

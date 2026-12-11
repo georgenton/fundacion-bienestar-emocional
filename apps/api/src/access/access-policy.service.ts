@@ -19,7 +19,7 @@ export class AccessPolicyService extends CaseAccessPolicy {
     throw new ForbiddenException({ code: "CAPABILITY_REQUIRED" });
   }
 
-  async requireCurrentCapability(db: Prisma.TransactionClient, actor: ActorContext, capability: string, at: Date) {
+  async requireCurrentCapability(db: Prisma.TransactionClient, actor: Pick<ActorContext, "accountId" | "centerId">, capability: string, at: Date) {
     const grant = await db.accountRole.findFirst({
       where: {
         accountId: actor.accountId, centerId: actor.centerId, ...activePeriod(at),
