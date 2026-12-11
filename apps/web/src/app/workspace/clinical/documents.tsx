@@ -27,7 +27,7 @@ export function Documents({ path, request, mode }: { path: string; request: Requ
       <h4>{file.title} · v{file.version}</h4>
       <p>{file.bytes} bytes{file.share && ` · Compartido el ${dateLabel(file.share.sharedAt)}`}</p>
       <button type="button" className="secondary" disabled={action.busy}
-        onClick={() => void action.run(() => downloadPrivate(file.id))}>Descargar {file.title}</button>
+        onClick={() => void action.run(() => downloadPrivate(request, `clinical/files/${file.id}`, "documento-sintetico.txt"))}>Descargar {file.title}</button>
       {mode === "staff" && file.kind === "CASE_DOCUMENT" && !file.share && (shareCandidate === file.id
         ? <form onSubmit={onForm(form => void action.run(() => request(`${endpoint}/${file.id}/share`, { reviewed: form.has("reviewed") })))}>
           <label className="check"><input type="checkbox" name="reviewed" required />Revisé esta versión y los datos de terceros.</label>
@@ -101,7 +101,7 @@ function InformationRequests({ path, request, patient, files, refreshFiles }: {
         <button disabled={action.busy || files.length === 0}>Entregar documento</button>
       </form>}
       {item.attachmentId && <button type="button" className="secondary" disabled={action.busy}
-        onClick={() => void action.run(() => downloadPrivate(item.attachmentId!))}>Descargar documento entregado</button>}
+        onClick={() => void action.run(() => downloadPrivate(request, `clinical/files/${item.attachmentId}`, "documento-sintetico.txt"))}>Descargar documento entregado</button>}
     </div>)}
     {action.feedback}
   </section>;

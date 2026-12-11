@@ -14,6 +14,7 @@ const returnDatabase = "fbe_foundation_return";
 const container = `fbe-foundation-rehearsal-${randomUUID()}`;
 const user = "fbe_foundation";
 const password = randomBytes(24).toString("hex");
+const runtimePassword = randomBytes(24).toString("hex");
 const authKey = randomBytes(32).toString("hex");
 const center = "291b5cb7-32dc-48a1-8988-538059a1bccb";
 const hash = data => createHash("sha256").update(data).digest("hex");
@@ -97,6 +98,50 @@ function readLedger(database) {
     { env: { ...runtimeEnv, DATABASE_URL: databaseUrl(database) } })));
 }
 
+function verifyCenterPrivileges() {
+  // The fixture has one unlinked identity and one unlinked person. Exercise
+  // the same account + role writes as activation, then discard the entire test.
+  const linked = pg(upgradeDatabase, [], `
+    BEGIN;
+    UPDATE "CenterMembership" SET status = 'REVOKED', "revokedAt" = now()
+      WHERE "accountId" = (SELECT id FROM "UserAccount" WHERE "authUserId" = 'pasante');
+    SET LOCAL ROLE fbe_runtime;
+    INSERT INTO "UserAccount" ("authUserId", "personId", status)
+      SELECT 'sin-vinculo', p.id, 'ACTIVE' FROM "Person" p
+      WHERE NOT EXISTS (SELECT FROM "UserAccount" a WHERE a."personId" = p.id);
+    INSERT INTO "AccountRole" ("accountId", "roleId")
+      SELECT a.id, r.id FROM "UserAccount" a CROSS JOIN "Role" r
+      WHERE a."authUserId" = 'sin-vinculo' AND r.code = 'PATIENT';
+    SELECT count(*) FROM "UserAccount" a
+      JOIN "CenterMembership" m ON m."accountId" = a.id AND m."personId" = a."personId"
+      JOIN "Center" c ON c.id = m."centerId"
+      JOIN "AccountRole" r ON r."accountId" = a.id AND r."centerId" = c.id
+      WHERE a."authUserId" = 'sin-vinculo' AND c.id = '${center}'
+        AND c.status = 'ACTIVE' AND m.status = 'ACTIVE' AND m."revokedAt" IS NULL;
+    DO $acl$
+    DECLARE command text;
+    BEGIN
+      FOREACH command IN ARRAY ARRAY[
+        $sql$INSERT INTO "Center" (slug, name, kind) VALUES ('test', 'Ensayo', 'PRIVATE_PRACTICE')$sql$,
+        $sql$UPDATE "Center" SET status = 'DISABLED'$sql$,
+        $sql$DELETE FROM "Center" WHERE false$sql$,
+        $sql$UPDATE "CenterMembership" SET status = 'REVOKED', "revokedAt" = now() WHERE status = 'ACTIVE'$sql$,
+        $sql$UPDATE "CenterMembership" SET status = 'ACTIVE', "revokedAt" = NULL WHERE status = 'REVOKED'$sql$,
+        $sql$DELETE FROM "CenterMembership"$sql$,
+        $sql$INSERT INTO "CenterMembership" (status, "revokedAt") SELECT 'ACTIVE', NULL WHERE false$sql$
+      ] LOOP
+        BEGIN
+          EXECUTE command;
+          RAISE EXCEPTION 'Unexpected runtime permission: %', command;
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+      END LOOP;
+    END $acl$;
+    ROLLBACK;
+  `);
+  assert.equal(linked, "1");
+}
+
 try {
   const context = output(execute("docker", ["context", "show"])).toString().trim();
   dockerPrefix = ["--context", context];
@@ -122,6 +167,12 @@ try {
   };
 
   phase = "prepare-six-migration-schema";
+  // Reproduce the staging defaults before the owner creates any application tables.
+  pg(upgradeDatabase, [], `
+    CREATE ROLE fbe_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '${runtimePassword}';
+    GRANT USAGE ON SCHEMA public TO fbe_runtime;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO fbe_runtime;
+  `);
   const legacyDirectory = join(temp, "legacy");
   await mkdir(legacyDirectory);
   const legacy = (await readdir(migrations)).filter(name => /^\d/.test(name) && name < upgradeName).sort();
@@ -188,19 +239,28 @@ try {
   output(migrate(config, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), applied);
 
+  phase = "check-runtime-center-privileges-and-account-bridge";
+  verifyCenterPrivileges();
+
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
     import assert from "node:assert/strict";
     import { prisma } from "@fbe/database";
     import { dispatchReminders } from "./apps/worker/dist/index.js";
     try {
+      const [{ workerRole }] = await prisma.$queryRaw\`SELECT current_user::text AS "workerRole"\`;
+      assert.equal(workerRole, "fbe_runtime");
       const first = await dispatchReminders();
       assert.deepEqual(first, { attempted: 1, delivered: 1, skipped: 0 });
       assert.equal((await dispatchReminders()).attempted, 0);
-      console.log(JSON.stringify({ reminderDeliveries: first.delivered }));
+      console.log(JSON.stringify({ workerRole, reminderDeliveries: first.delivered }));
     } finally { await prisma.$disconnect(); }
   `;
-  const observed = JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", exercise], { env: runtimeEnv })));
+  const workerUrl = new URL(runtimeEnv.DATABASE_URL);
+  workerUrl.username = "fbe_runtime";
+  workerUrl.password = runtimePassword;
+  const observed = JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", exercise],
+    { env: { ...runtimeEnv, DATABASE_URL: workerUrl.toString() } })));
 
   phase = "restore-original-schema-in-isolation";
   const restoreStarted = performance.now();
@@ -230,10 +290,12 @@ try {
     legacyMigrations: previousHistory.length, upgradedMigrations: applied.length, returnedMigrations: previousHistory.length,
     reconciledTables: before.length, legacyRows: Object.fromEntries(before.filter(item => item.rows > 0).map(item => [item.table, item.rows])),
     rowDigestsMatched: true, attachmentsVerified: manifest.length, orphanedAuthorshipRejectedAtomically: true,
+    runtimeCenterPrivilegesVerified: true, runtimeAccountBridgeVerified: true,
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
   }, null, 2));
 } catch (error) {
-  const message = error.message.replaceAll(password, "[redacted]").replaceAll(authKey, "[redacted]");
+  const message = error.message.replaceAll(password, "[redacted]").replaceAll(runtimePassword, "[redacted]")
+    .replaceAll(authKey, "[redacted]");
   console.error(`Foundation rehearsal failed at ${phase}: ${message}`);
   process.exitCode = 1;
 } finally {

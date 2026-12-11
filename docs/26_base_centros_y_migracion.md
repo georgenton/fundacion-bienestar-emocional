@@ -39,3 +39,13 @@ La promoción a OVH requiere una copia externa vigente con lectura de vuelta, re
 - PostgreSQL rechazó la autoría huérfana del ensayo negativo y conservó el esquema previo. Prisma puede devolver solo el error de transacción abortada. Para identificar la clase de anomalía, coteje los registros privados de PostgreSQL de ese intento.
 
 El CI vuelve a ensayar esta transición y publica el resultado en `foundation-upgrade-evidence`. El procedimiento de captura y restauración usa el formato personalizado de PostgreSQL y la aplicación de migraciones de Prisma. [pg_dump](https://www.postgresql.org/docs/18/app-pgdump.html) · [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html) · [Prisma migrate deploy](https://www.prisma.io/docs/orm/v7/reference/prisma-cli-reference#migrate-deploy)
+
+## Revisión independiente del 11 de diciembre de 2026
+
+En PostgreSQL 18.7 aislado se reprodujeron los permisos predeterminados del ensayo de recuperación. En la versión inicial `e80778f`, el rol de ejecución heredaba escritura y borrado en las dos tablas nuevas. Se comprobó que podía desactivar la Fundación, revocar las cuatro membresías y borrarlas dentro de transacciones de prueba que se revirtieron.
+
+La séptima migración, todavía sin promover a OVH, limita los permisos directos de `fbe_runtime` si el rol existe. Puede leer centros y membresías e insertar las cuatro columnas que requiere el trigger de alta. La base decide el estado inicial y la fecha de revocación. En el ensayo aislado, el alta con rol y ficha siguió funcionando y PostgreSQL rechazó siete escrituras directas fuera de ese alcance. El guion de CI reproduce esos permisos y comprueba con qué rol se conecta el worker. Esta comprobación cubre las dos tablas nuevas bajo la configuración del ensayo. La promoción requiere verificar los permisos efectivos del destino.
+
+Si una base local de ensayo ya recibió la versión anterior de la séptima migración, comprobar la transición corregida en una base desechable nueva o desde la copia de seis migraciones. No modificar el historial de Prisma para simular que la migración corregida se ejecutó.
+
+Recepción distingue el estado de la cuenta global del de su membresía. La primera respuesta `403 CENTER_MEMBERSHIP_REQUIRED` retira el espacio del centro, incluidas las vistas que inician descargas privadas. La sesión global sigue disponible para volver a comprobar el acceso. Los cambios que aún estaban solo en pantalla se descartan al perder la autorización. El borrador ya guardado permanece en el expediente. El recorrido de jornada comprueba la denegación con una nota abierta y la recuperación tras reactivar la membresía. Una pestaña inactiva no recibe avisos en tiempo real.

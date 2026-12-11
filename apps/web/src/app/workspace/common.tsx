@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { explain, type Professional, type Service } from "../../lib/operations";
+import { type api, explain, type Professional, type Service } from "../../lib/operations";
 
-export type Requester = <T>(path: string, body?: object, signal?: AbortSignal) => Promise<T>;
+export type Requester = typeof api;
 export type FormHandler = (data: FormData, form: HTMLFormElement) => Promise<string | void>;
 
 export function SubmitForm({

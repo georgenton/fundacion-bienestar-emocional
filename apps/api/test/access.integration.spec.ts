@@ -132,7 +132,9 @@ describe("PostgreSQL identity and access demonstration", () => {
     const patient = fixtures.actors.patient!;
     const account = await prisma.userAccount.findUniqueOrThrow({ where: { id: patient.accountId } });
     const cookie = await authenticatedCookie(patient);
+    const reception = await authenticatedCookie(fixtures.actors.reception!);
     const http = request(app.getHttpServer());
+    const receptionView = () => http.get(`/api/people/${patient.personId}`).set("Cookie", reception);
     const before = await prisma.authSession.count({ where: { userId: account.authUserId } });
     const where = { centerId_accountId: { centerId: FOUNDATION_CENTER_ID, accountId: patient.accountId } };
     await prisma.centerMembership.update({ where, data: { status: "REVOKED", revokedAt: new Date() } });
@@ -140,6 +142,9 @@ describe("PostgreSQL identity and access demonstration", () => {
       const denied = await http.get("/api/cases").set("Cookie", cookie);
       expect(denied.status).toBe(403);
       expect(denied.body.code).toBe("CENTER_MEMBERSHIP_REQUIRED");
+      expect((await receptionView()).body).toMatchObject({
+        id: patient.personId, userAccount: { status: "ACTIVE" }, membershipStatus: "REVOKED",
+      });
       expect((await prisma.userAccount.findUniqueOrThrow({ where: { id: patient.accountId } })).status).toBe("ACTIVE");
       expect(await prisma.authSession.count({ where: { userId: account.authUserId } })).toBe(before);
       expect(await new CaseDeliveryWorker().execute({ accountId: patient.accountId, caseId: fixtures.cases.caseA }))
@@ -148,6 +153,7 @@ describe("PostgreSQL identity and access demonstration", () => {
       await prisma.centerMembership.update({ where, data: { status: "ACTIVE", revokedAt: null } });
     }
     expect((await http.get("/api/cases").set("Cookie", cookie)).status).toBe(200);
+    expect((await receptionView()).body.membershipStatus).toBe("ACTIVE");
   });
 
   it("limits a patient by identity and participation", async () => {

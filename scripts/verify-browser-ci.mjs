@@ -26,6 +26,8 @@ const browserPhases = {
     "sesiones y citas sintéticas", "jornada, preparación y nota en los tres temas",
     "guardar, continuar, descartar y reabrir el caso correcto",
     "concluir con documentación pendiente, validar y añadir adenda", "vista móvil con logo compacto",
+    "reintento de creación con respuesta perdida y edición en otra sesión",
+    "revocación de membresía con el expediente abierto",
   ],
   "browser-block-2": [
     "abrir sesión de recepción", "configurar servicio, habilitación, horario y tarifa",

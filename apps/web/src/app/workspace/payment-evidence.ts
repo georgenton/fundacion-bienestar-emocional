@@ -1,11 +1,9 @@
-import { apiBaseUrl } from "../../lib/auth-client";
 import { ApiError } from "../../lib/operations";
-import { saveDownload } from "./clinical/shared";
+import { downloadPrivate } from "./clinical/shared";
+import type { Requester } from "./common";
 
-export async function downloadEvidence(id: string) {
-  const response = await fetch(`${apiBaseUrl}/api/economy/evidence/${id}`, { credentials: "include", cache: "no-store" });
-  if (!response.ok) throw new ApiError((await response.json()).code, response.status);
-  saveDownload(await response.blob(), "comprobante-sintetico.txt");
+export function downloadEvidence(request: Requester, id: string) {
+  return downloadPrivate(request, `economy/evidence/${id}`, "comprobante-sintetico.txt");
 }
 
 export async function readEvidence(file: FormDataEntryValue | null) {

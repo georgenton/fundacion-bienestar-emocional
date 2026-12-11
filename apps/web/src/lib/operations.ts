@@ -6,14 +6,14 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+export async function api<T>(path: string, body?: object, signal?: AbortSignal,
+  read?: (response: Response) => Promise<T>): Promise<T> {
   const response = await fetch(`${apiBaseUrl}/api/${path}`, {
     credentials: "include", cache: "no-store", ...(signal ? { signal } : {}),
     ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
-  const value = await response.json();
-  if (!response.ok) throw new ApiError(value?.code ?? "REQUEST_FAILED", response.status);
-  return value as T;
+  if (!response.ok) throw new ApiError((await response.json())?.code ?? "REQUEST_FAILED", response.status);
+  return read ? read(response) : response.json();
 }
 
 const errors: Record<string, string> = {

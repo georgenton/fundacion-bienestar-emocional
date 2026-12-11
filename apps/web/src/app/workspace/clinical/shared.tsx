@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { apiBaseUrl } from "../../../lib/auth-client";
-import { ApiError, explain } from "../../../lib/operations";
+import { explain } from "../../../lib/operations";
 import type { Requester } from "../common";
 
 export function useResource<T>(request: Requester, path: string, revision = 0) {
@@ -64,11 +63,8 @@ export function saveDownload(file: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function downloadPrivate(id: string) {
-  const response = await fetch(`${apiBaseUrl}/api/clinical/files/${id}`, { credentials: "include", cache: "no-store" });
-  if (!response.ok) {
-    const failure = await response.json();
-    throw new ApiError(failure.code ?? "REQUEST_FAILED", response.status);
-  }
-  saveDownload(await response.blob(), "documento-sintetico.txt");
+export async function downloadPrivate(request: Requester, path: string, name: string) {
+  // Downloads must go through the same membership check as JSON requests.
+  const file = await request(path, undefined, undefined, response => response.blob());
+  saveDownload(file, name);
 }

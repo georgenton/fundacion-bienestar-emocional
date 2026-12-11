@@ -315,4 +315,16 @@ CREATE TRIGGER check_foundation_membership_person
 BEFORE INSERT OR UPDATE OF "centerId", "accountId", "personId" ON "CenterMembership"
 FOR EACH ROW EXECUTE FUNCTION check_foundation_membership_person();
 
+-- Staging grants broad default table privileges. The application reads the
+-- center and its memberships. Only the account bridge inserts a membership,
+-- with the database defaults for its status and revocation date.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'fbe_runtime') THEN
+    REVOKE ALL ON "Center", "CenterMembership" FROM fbe_runtime;
+    GRANT SELECT ON "Center", "CenterMembership" TO fbe_runtime;
+    GRANT INSERT ("centerId", "accountId", "personId", "createdAt") ON "CenterMembership" TO fbe_runtime;
+  END IF;
+END $$;
+
 COMMIT;

@@ -10,7 +10,7 @@ export default function Home() {
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [needsSecondFactor, setNeedsSecondFactor] = useState(false);
-  const [blocked, setBlocked] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -18,15 +18,17 @@ export default function Home() {
 
   useEffect(() => {
     setMessage("");
-    setBlocked(false);
+    setBlocked(null);
     setNeedsSecondFactor(false);
     setTotp("");
     setPassword("");
   }, [sessionKey]);
 
   const onSessionError = useCallback((code: string) => {
-    setBlocked(true);
-    if (code === "MFA_VERIFICATION_REQUIRED") {
+    setBlocked(code);
+    if (code === "CENTER_MEMBERSHIP_REQUIRED") {
+      setMessage("Su membresía en este centro no está activa. Se cerró la vista del centro.");
+    } else if (code === "MFA_VERIFICATION_REQUIRED") {
       setNeedsSecondFactor(true);
       setMessage("Verifique el segundo factor para continuar.");
     } else if (code === "MFA_ENROLLMENT_REQUIRED") {
@@ -69,7 +71,7 @@ export default function Home() {
         return;
       }
       setNeedsSecondFactor(false);
-      setBlocked(false);
+      setBlocked(null);
       setTotp("");
     } catch {
       setMessage("No fue posible conectar. Intente nuevamente.");
@@ -129,6 +131,10 @@ export default function Home() {
             </form>
           ) : null}
           {message ? <p className="message" role="alert">{message}</p> : null}
+          {blocked === "CENTER_MEMBERSHIP_REQUIRED" && session && <button type="button" onClick={() => {
+            setMessage("");
+            setBlocked(null);
+          }}>Volver a comprobar el acceso</button>}
         </section>
       ) : null}
       {workspaceActive && session ? <Workspace key={sessionKey} onSessionError={onSessionError}

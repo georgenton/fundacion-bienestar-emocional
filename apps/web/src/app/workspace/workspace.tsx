@@ -33,12 +33,13 @@ export function Workspace({ onSessionError, signOut, name }: {
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [initialCase, setInitialCase] = useState("");
   const [message, setMessage] = useState("");
-  const request: Requester = useCallback(async <T,>(path: string, body?: object, signal?: AbortSignal) => {
+  const request: Requester = useCallback(async <T,>(path: string, body?: object, signal?: AbortSignal,
+    read?: (response: Response) => Promise<T>) => {
     try {
-      return await api<T>(path, body, signal);
+      return await api<T>(path, body, signal, read);
     } catch (error) {
       if (error instanceof ApiError && (error.status === 401 ||
-          ["MFA_VERIFICATION_REQUIRED", "MFA_ENROLLMENT_REQUIRED"].includes(error.code))) {
+          ["MFA_VERIFICATION_REQUIRED", "MFA_ENROLLMENT_REQUIRED", "CENTER_MEMBERSHIP_REQUIRED"].includes(error.code))) {
         onSessionError(error.code);
       }
       throw error;
