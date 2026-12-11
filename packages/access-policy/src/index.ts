@@ -78,21 +78,25 @@ export function activePeriod(at: Date) {
   return { startsAt: { lte: at }, OR: [{ endsAt: null }, { endsAt: { gt: at } }] };
 }
 
-export async function centerActor(account: { id: string; authUserId: string }, centerId: string, at: Date): Promise<ActorContext | null> {
+export async function centerActor(account: { id: string; authUserId: string }, centerId: string, at: Date) {
   const membership = await inCenter(centerId, () => centerPrisma.centerMembership.findFirst({
     where: { accountId: account.id, ...centerMembershipScope(centerId), account: { status: "ACTIVE" } },
     select: {
       centerId: true, personId: true,
       roles: { where: activePeriod(at), select: {
-        role: { select: { code: true, capabilities: { select: { capability: { select: { code: true } } } } } },
+        role: { select: {
+          code: true, isStaff: true, capabilities: { select: { capability: { select: { code: true } } } },
+        } },
       } },
     },
   }));
-  return membership ? {
+  if (!membership) return null;
+  const actor: ActorContext = {
     centerId, accountId: account.id, authUserId: account.authUserId, personId: membership.personId,
     roleCodes: [...new Set(membership.roles.map(({ role }) => role.code))],
     capabilities: [...new Set(membership.roles.flatMap(({ role }) => role.capabilities.map(link => link.capability.code)))],
-  } : null;
+  };
+  return { actor, requiresMfa: membership.roles.some(({ role }) => role.isStaff) };
 }
 
 export function activeRole(code: string, at: Date): Prisma.AccountRoleWhereInput {

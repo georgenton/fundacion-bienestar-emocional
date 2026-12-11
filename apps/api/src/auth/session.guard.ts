@@ -57,9 +57,12 @@ export class SessionGuard implements CanActivate {
     if (!centers.some(center => center.id === centerId)) {
       throw new ForbiddenException({ code: "CENTER_MEMBERSHIP_REQUIRED" });
     }
-    const actor = await centerActor(account, centerId, new Date());
-    if (!actor) throw new ForbiddenException({ code: "CENTER_MEMBERSHIP_REQUIRED" });
-    authenticated.actor = actor;
+    const resolved = await centerActor(account, centerId, new Date());
+    if (!resolved) throw new ForbiddenException({ code: "CENTER_MEMBERSHIP_REQUIRED" });
+    if (resolved.requiresMfa && session.user.twoFactorEnabled !== true) {
+      throw new ForbiddenException({ code: "MFA_ENROLLMENT_REQUIRED" });
+    }
+    authenticated.actor = resolved.actor;
     return true;
   }
 }

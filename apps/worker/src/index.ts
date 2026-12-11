@@ -22,10 +22,10 @@ export class CaseDeliveryWorker {
     if (!account || account.status !== "ACTIVE") {
       return { delivered: false, reasonCode: "ACCOUNT_INACTIVE" };
     }
-    const actor = await centerActor(account, centerId, at);
-    if (!actor) return { delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" };
+    const resolved = await centerActor(account, centerId, at);
+    if (!resolved) return { delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" };
 
-    const decision = await inCenter(centerId, () => this.policy.authorizeCase(actor, caseActions.overviewRead, job.caseId, at));
+    const decision = await inCenter(centerId, () => this.policy.authorizeCase(resolved.actor, caseActions.overviewRead, job.caseId, at));
     if (!decision.allowed) return { delivered: false, reasonCode: decision.reasonCode };
     return {
       delivered: true,

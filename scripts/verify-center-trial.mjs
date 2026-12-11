@@ -134,6 +134,8 @@ try {
     centerId: horizon, contactEmail: sameEmail, displayName: "Paciente Horizonte ficticio",
   } });
   await membership(shared, patientH.id, ["PROFESSIONAL", "PATIENT"]);
+  const withoutFactor = await prisma.person.create({ data: { centerId: horizon, displayName: "Personal ficticio sin MFA" } });
+  await membership(actors.clinicalPatient, withoutFactor.id, ["PROFESSIONAL"]);
   for (const [actor, role] of [[reception, "RECEPTION"], [finance, "FINANCE"], [actors.operationsAdmin, "OPERATIONS_ADMIN"]]) {
     const person = await prisma.person.create({ data: { centerId: horizon, displayName: `Horizonte · ${role} ficticio` } });
     await membership(actor, person.id, [role]);
@@ -193,6 +195,12 @@ try {
   assert.equal(identity.personId, patientH.id);
   assert.deepEqual(identity.roleCodes.sort(), ["PATIENT", "PROFESSIONAL"]);
   await call(exclusive, horizon, "me", undefined, 403);
+  const unenrolled = await browser.newPage();
+  const signIn = await unenrolled.request.post(`${api}/api/auth/sign-in/email`, { headers: { origin: web },
+    data: { email: actors.clinicalPatient.email, password: actors.clinicalPatient.password } });
+  assert.equal(signIn.status(), 200);
+  assert.equal((await call(unenrolled, horizon, "me", undefined, 403)).code, "MFA_ENROLLMENT_REQUIRED");
+  assert.deepEqual((await call(unenrolled, foundation, "me")).roleCodes, ["PATIENT"]);
   await call(clinician, foundation, "portal/preferences", undefined, 404);
   assert.equal((await call(clinician, horizon, "portal/preferences")).enabled, false);
 
