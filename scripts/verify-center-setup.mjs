@@ -191,12 +191,10 @@ export async function verifyCenterSetup({
   await call(owner, center.id, `invitations/${revoked.id}/revoke`, {});
   await call(expiredUser, center.id, "invitations/accept", { token: revoked.token }, 400);
   const mfa = await issue({ ...invitee, email: actors.patient.email });
-  const issuer = await prisma.accountRole.findFirstOrThrow({
-    where: { centerId: center.id, accountId: actors.professionalB.accountId },
-  });
-  await prisma.accountRole.updateMany({ where: issuer, data: { endsAt: new Date() } });
+  const issuer = { centerId: center.id, accountId: actors.professionalB.accountId };
+  assert.equal((await prisma.accountRole.updateMany({ where: issuer, data: { endsAt: new Date() } })).count, 1);
   await call(expiredUser, center.id, "invitations/accept", { token: mfa.token }, 400);
-  await prisma.accountRole.updateMany({ where: { centerId: center.id, accountId: actors.professionalB.accountId }, data: { endsAt: null } });
+  await prisma.accountRole.updateMany({ where: issuer, data: { endsAt: null } });
   assert.equal((await call(expiredUser, center.id, "invitations/accept", { token: mfa.token }, 403)).code, "MFA_ENROLLMENT_REQUIRED");
   assert.deepEqual((await call(expiredUser, foundation, "me")).roleCodes, ["PATIENT"]);
   await openInvitation(expiredUser, mfa.activationUrl);
