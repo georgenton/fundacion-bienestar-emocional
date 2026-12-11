@@ -1,4 +1,5 @@
-import type { Prisma, PrismaClient } from "@fbe/database";
+import { centerPrisma, centerTrialEnabled, currentCenter, FOUNDATION_CENTER_ID, inCenter, prisma, requiresCenterRuntimeRole, type Prisma, type PrismaClient } from "@fbe/database";
+export { FOUNDATION_CENTER_ID };
 
 export const caseActions = {
   overviewRead: "CASE_OVERVIEW_READ",
@@ -42,10 +43,42 @@ export const capabilities = {
   practiceCoordinate: "practice:coordinate",
 } as const;
 
-export const FOUNDATION_CENTER_ID = "291b5cb7-32dc-48a1-8988-538059a1bccb";
-export const foundationMembershipScope = {
-  centerId: FOUNDATION_CENTER_ID, status: "ACTIVE", center: { status: "ACTIVE" },
-} satisfies Prisma.CenterMembershipWhereInput;
+export const centerMembershipScope = (centerId = currentCenter()) => ({
+  centerId, status: "ACTIVE", center: { status: "ACTIVE" },
+} satisfies Prisma.CenterMembershipWhereInput);
+
+export function enabledCenters(): Prisma.CenterWhereInput {
+  return {
+    status: "ACTIVE",
+    OR: [{ id: FOUNDATION_CENTER_ID }, ...(centerTrialEnabled() ? [{ trialOnly: true }] : [])],
+  };
+}
+
+export async function assertCenterRuntime() {
+  // A disabled center can still own records. Only a Foundation-only local
+  // database may use the owner connection for development and fixtures.
+  if (!requiresCenterRuntimeRole() && !await prisma.center.count({ where: { id: { not: FOUNDATION_CENTER_ID } } })) return;
+  const [result] = await prisma.$queryRaw<{ isolated: boolean }[]>`
+    WITH expected AS (
+      SELECT unnest(ARRAY[
+        'Person', 'CareCase', 'ServiceDefinition', 'ConsentTemplate', 'Practice', 'AccountInvitation',
+        'AuditEvent', 'MoneyReceipt', 'Settlement', 'FinanceCommand', 'AgendaRequest', 'ProfessionalHours',
+        'ProfessionalAbsence', 'ReminderPreference', 'CaseParticipant', 'AccountRole', 'ServiceProfessional',
+        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote',
+        'NoteReview', 'ClinicalAddendum', 'PracticeChange', 'PracticeActivity', 'AttachmentShare',
+        'InformationRequest', 'Obligation', 'PaymentApplication', 'SolidarityAward', 'PaymentRefund',
+        'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment'
+      ]) AS relation, ARRAY['center_scope:*'] AS policies
+      UNION ALL SELECT 'CenterMembership', ARRAY['membership_provision:a', 'membership_resolution:r']
+    )
+    SELECT bool_and(t.oid IS NOT NULL AND row_security_active(t.oid) AND e.policies = ARRAY(
+      SELECT p.polname::text || ':' || p.polcmd::text FROM pg_policy p
+      WHERE p.polrelid = t.oid ORDER BY p.polname
+    )) AS isolated
+    FROM expected e LEFT JOIN pg_class t ON t.relnamespace = 'public'::regnamespace AND t.relname = e.relation
+  `;
+  if (!result?.isolated) throw new Error("This environment requires a non-owner PostgreSQL role subject to row security");
+}
 
 export type ActorContext = Readonly<{
   centerId: string;
@@ -62,34 +95,37 @@ export function activePeriod(at: Date) {
   return { startsAt: { lte: at }, OR: [{ endsAt: null }, { endsAt: { gt: at } }] };
 }
 
-export async function findFoundationIdentity(database: PrismaClient, where: Prisma.UserAccountWhereUniqueInput, at: Date) {
-  const account = await database.userAccount.findUnique({
-    where,
+export async function centerActor(account: { id: string; authUserId: string }, centerId: string, at: Date) {
+  const membership = await inCenter(centerId, () => centerPrisma.centerMembership.findFirst({
+    where: { accountId: account.id, ...centerMembershipScope(centerId), account: { status: "ACTIVE" } },
     select: {
-      id: true, authUserId: true, status: true, mfaRequired: true,
-      memberships: {
-        where: foundationMembershipScope,
-        select: {
-          centerId: true, personId: true,
-          roles: { where: activePeriod(at), select: {
-            role: { select: { code: true, capabilities: { select: { capability: { select: { code: true } } } } } },
-          } },
-        },
-      },
+      centerId: true, personId: true,
+      roles: { where: activePeriod(at), select: {
+        role: { select: {
+          code: true, isStaff: true, capabilities: { select: { capability: { select: { code: true } } } },
+        } },
+      } },
     },
-  });
-  if (!account) return null;
-  const [membership] = account.memberships;
-  const actor: ActorContext | null = membership ? {
-    centerId: membership.centerId, accountId: account.id, authUserId: account.authUserId, personId: membership.personId,
+  }));
+  if (!membership) return null;
+  const actor: ActorContext = {
+    centerId, accountId: account.id, authUserId: account.authUserId, personId: membership.personId,
     roleCodes: [...new Set(membership.roles.map(({ role }) => role.code))],
     capabilities: [...new Set(membership.roles.flatMap(({ role }) => role.capabilities.map(link => link.capability.code)))],
-  } : null;
-  return { status: account.status, mfaRequired: account.mfaRequired, actor };
+  };
+  return { actor, requiresMfa: membership.roles.some(({ role }) => role.isStaff) };
 }
 
 export function activeRole(code: string, at: Date): Prisma.AccountRoleWhereInput {
-  return { ...activePeriod(at), membership: foundationMembershipScope, role: { code } };
+  return { ...activePeriod(at), membership: centerMembershipScope(), role: { code } };
+}
+
+export function localPerson(centerId = currentCenter()) {
+  return { memberships: { where: { centerId }, select: { person: { select: { displayName: true } } } } } as const;
+}
+
+export function localName({ memberships }: { memberships: readonly { person: { displayName: string } }[] }) {
+  return { displayName: memberships[0]?.person.displayName ?? "Ficha histórica" };
 }
 
 export function appointmentScope(actor: ActorContext, at: Date): Prisma.AppointmentWhereInput {
@@ -289,7 +325,10 @@ const clinicalActions = new Set<CaseAction>(
 );
 
 export function activeAccount(role: string, at: Date): Prisma.UserAccountWhereInput {
-  return { status: "ACTIVE", roles: { some: activeRole(role, at) }, person: { synthetic: true, archivedAt: null } };
+  return { status: "ACTIVE", memberships: { some: {
+    ...centerMembershipScope(), person: { synthetic: true, archivedAt: null },
+    roles: { some: activeRole(role, at) },
+  } } };
 }
 
 export async function portalPatient(db: Prisma.TransactionClient, actor: ActorContext, caseId: string, at: Date) {
@@ -299,7 +338,7 @@ export async function portalPatient(db: Prisma.TransactionClient, actor: ActorCo
       caseId, personId: actor.personId, kind: "PATIENT", portalAccess: true, ...activePeriod(at),
       careCase: { synthetic: true, centerId: actor.centerId },
       person: { synthetic: true, archivedAt: null, memberships: { some: {
-        ...foundationMembershipScope, centerId: actor.centerId, accountId: actor.accountId,
+        ...centerMembershipScope(actor.centerId), accountId: actor.accountId,
         account: { status: "ACTIVE" }, roles: { some: activeRole("PATIENT", at) },
       } } },
     },

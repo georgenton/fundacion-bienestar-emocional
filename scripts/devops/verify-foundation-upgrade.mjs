@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const root = resolve(import.meta.dirname, "../..");
 const migrations = join(root, "database/migrations");
 const upgradeName = "202612090001_foundation_center";
+const isolationName = "202612110001_center_isolation";
 const upgradeDatabase = "fbe_foundation_upgrade";
 const returnDatabase = "fbe_foundation_return";
 const container = `fbe-foundation-rehearsal-${randomUUID()}`;
@@ -51,14 +52,18 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database) {
+function snapshot(database, compareCenters = false) {
+  const row = compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
+  const excluded = compareCenters ? "'_prisma_migrations', 'GlobalIdentityEvent'" :
+    "'_prisma_migrations', 'Center', 'CenterMembership', 'GlobalIdentityEvent'";
   return pg(database, [], `
     SELECT format($check$
       SELECT jsonb_build_object('table', %L, 'rows', count(*), 'sha256',
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
-      FROM (SELECT to_jsonb(t) - 'centerId' AS row_data FROM public.%I t) rows;
+      FROM (SELECT ${row} AS row_data FROM public.%I t) rows;
     $check$, tablename, tablename)
-    FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('_prisma_migrations', 'Center', 'CenterMembership')
+    FROM pg_tables WHERE schemaname = 'public'
+      AND tablename NOT IN (${excluded})
     ORDER BY tablename
     \\gexec
   `).split("\n").map(line => JSON.parse(line));
@@ -98,10 +103,10 @@ function readLedger(database) {
     { env: { ...runtimeEnv, DATABASE_URL: databaseUrl(database) } })));
 }
 
-function verifyCenterPrivileges() {
+function verifyCenterPrivileges(database = upgradeDatabase) {
   // The fixture has one unlinked identity and one unlinked person. Exercise
   // the same account + role writes as activation, then discard the entire test.
-  const linked = pg(upgradeDatabase, [], `
+  const linked = pg(database, [], `
     BEGIN;
     UPDATE "CenterMembership" SET status = 'REVOKED', "revokedAt" = now()
       WHERE "accountId" = (SELECT id FROM "UserAccount" WHERE "authUserId" = 'pasante');
@@ -181,8 +186,10 @@ try {
     await cp(join(migrations, name), join(legacyDirectory, name), { recursive: true });
   }
   const legacyConfig = join(temp, "prisma.config.mjs");
-  await writeFile(legacyConfig, `export default {schema:${JSON.stringify(join(root, "database/schema.prisma"))},
-    migrations:{path:${JSON.stringify(legacyDirectory)}}, datasource:{url:process.env.DATABASE_URL}};`);
+  const selectMigrations = directory => writeFile(legacyConfig,
+    `export default {schema:${JSON.stringify(join(root, "database/schema.prisma"))},
+    migrations:{path:${JSON.stringify(directory)}}, datasource:{url:process.env.DATABASE_URL}};`);
+  await selectMigrations(legacyDirectory);
   output(migrate(legacyConfig, upgradeDatabase));
   pg(upgradeDatabase, [], await readFile(join(root, "scripts/fixtures/foundation-legacy.sql")));
   const before = snapshot(upgradeDatabase);
@@ -210,9 +217,12 @@ try {
   const captureMs = Math.round(performance.now() - captureStarted);
 
   phase = "upgrade-and-reconcile";
-  const config = join(root, "prisma.config.ts");
+  const foundationDirectory = join(temp, "foundation");
+  await cp(legacyDirectory, foundationDirectory, { recursive: true });
+  await cp(join(migrations, upgradeName), join(foundationDirectory, upgradeName), { recursive: true });
+  await selectMigrations(foundationDirectory);
   const upgradeStarted = performance.now();
-  output(migrate(config, upgradeDatabase));
+  output(migrate(legacyConfig, upgradeDatabase));
   const upgradeMs = Math.round(performance.now() - upgradeStarted);
   const applied = appliedMigrations(upgradeDatabase);
   assert.deepEqual(applied.slice(0, -1), previousHistory);
@@ -236,20 +246,61 @@ try {
   `));
   assert.deepEqual(ownership, { centers: 1, memberships: 4, mappings: 4, roles: 4,
     unlinkedGlobalIdentities: 1, unvalidatedForeignKeys: 0 });
-  output(migrate(config, upgradeDatabase));
+  output(migrate(legacyConfig, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), applied);
 
   phase = "check-runtime-center-privileges-and-account-bridge";
   verifyCenterPrivileges();
 
+  phase = "capture-and-upgrade-foundation-to-isolation";
+  const beforeIsolation = snapshot(upgradeDatabase, true);
+  const foundationArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  const config = join(root, "prisma.config.ts");
+  output(migrate(config, upgradeDatabase));
+  const isolated = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(isolated.slice(0, -1), applied);
+  assert.equal(isolated.at(-1).split(":")[0], isolationName);
+  assert.deepEqual(snapshot(upgradeDatabase), before);
+  assert.deepEqual(snapshot(upgradeDatabase, true), beforeIsolation);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  await verifyFiles(attachments, fileManifest(upgradeDatabase));
+  output(migrate(config, upgradeDatabase));
+  assert.deepEqual(appliedMigrations(upgradeDatabase), isolated);
+
+  phase = "restore-seven-migration-foundation";
+  const foundationReturn = "fbe_foundation_seven_return";
+  runDocker(["exec", container, "createdb", "-U", user, foundationReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", foundationReturn], { input: foundationArchive });
+  assert.deepEqual(appliedMigrations(foundationReturn), applied);
+  assert.deepEqual(snapshot(foundationReturn), before);
+  assert.deepEqual(snapshot(foundationReturn, true), beforeIsolation);
+  assert.deepEqual(readLedger(foundationReturn), legacyLedger);
+  verifyCenterPrivileges(foundationReturn);
+  const foundationFiles = join(temp, "restored-foundation-attachments");
+  await cp(archivedFiles, foundationFiles, { recursive: true });
+  await verifyFiles(foundationFiles, fileManifest(foundationReturn));
+  sql(foundationReturn, `
+    INSERT INTO "PracticeChange" ("practiceId", "actorId", version, "previousSupervisorId", "supervisorId",
+      state, "clinicalSimulation", reason)
+    SELECT id, "supervisorId", 2, gen_random_uuid(), "supervisorId", state, false, 'Ensayo huérfano'
+    FROM "Practice"
+  `);
+  assert.notEqual(migrate(config, foundationReturn).status, 0);
+  assert.equal(sql(foundationReturn, `SELECT to_regclass('public."GlobalIdentityEvent"') IS NULL`), "t");
+  assert.equal(sql(foundationReturn, `SELECT count(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'Center' AND column_name = 'trialOnly'`), "0");
+  assert.deepEqual(appliedMigrations(foundationReturn), applied);
+
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
     import assert from "node:assert/strict";
-    import { prisma } from "@fbe/database";
+    import { foundationOperationalClient, prisma } from "@fbe/database";
     import { dispatchReminders } from "./apps/worker/dist/index.js";
     try {
       const [{ workerRole }] = await prisma.$queryRaw\`SELECT current_user::text AS "workerRole"\`;
       assert.equal(workerRole, "fbe_runtime");
+      assert.equal(await prisma.person.count(), 0);
+      assert.equal(await foundationOperationalClient().person.count(), 5);
       const first = await dispatchReminders();
       assert.deepEqual(first, { attempted: 1, delivered: 1, skipped: 0 });
       assert.equal((await dispatchReminders()).attempted, 0);
@@ -261,6 +312,25 @@ try {
   workerUrl.password = runtimePassword;
   const observed = JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", exercise],
     { env: { ...runtimeEnv, DATABASE_URL: workerUrl.toString() } })));
+
+  // This disposable upgraded database has finished its functional checks.
+  // The return exercises below use separate copies of the original archives.
+  phase = "verify-runtime-policy-coverage";
+  const checkRuntime = (url, expected) => output(execute(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { assertCenterRuntime } from "@fbe/access-policy";
+    import { prisma } from "@fbe/database";
+    try {
+      if (process.argv[1] === "allow") await assertCenterRuntime();
+      else await assert.rejects(assertCenterRuntime(), /role subject to row security/);
+    } finally { await prisma.$disconnect(); }
+  `, expected], { env: { ...runtimeEnv, FBE_CENTER_TRIAL: "false", DATABASE_URL: url } }));
+  sql(upgradeDatabase, `INSERT INTO "Center" (slug, name, kind, status, "trialOnly")
+    VALUES ('retirado', 'Centro de prueba retirado', 'PRIVATE_PRACTICE', 'DISABLED', false)`);
+  checkRuntime(runtimeEnv.DATABASE_URL, "deny");
+  checkRuntime(workerUrl.toString(), "allow");
+  sql(upgradeDatabase, 'DROP POLICY center_scope ON "ClinicalNote"');
+  checkRuntime(workerUrl.toString(), "deny");
 
   phase = "restore-original-schema-in-isolation";
   const restoreStarted = performance.now();
@@ -277,7 +347,7 @@ try {
 
   phase = "reject-orphaned-authorship-without-partial-migration";
   sql(returnDatabase, `UPDATE "PaymentApplication" SET "actorId" = gen_random_uuid()`);
-  const rejected = migrate(config, returnDatabase);
+  const rejected = migrate(legacyConfig, returnDatabase);
   assert.notEqual(rejected.status, 0);
   const postgresLog = docker(["logs", container]);
   assert.equal(postgresLog.status, 0);
@@ -286,11 +356,39 @@ try {
   assert.equal(sql(returnDatabase, `SELECT to_regclass('public."Center"') IS NULL`), "t");
   assert.deepEqual(appliedMigrations(returnDatabase), previousHistory);
 
+  if (process.argv.includes("--trial")) {
+    phase = "two-center-postgresql-and-chromium";
+    const trialDatabase = "fbe_center_trial";
+    runDocker(["exec", container, "createdb", "-U", user, trialDatabase]);
+    pg(trialDatabase, [], `
+      GRANT USAGE ON SCHEMA public TO fbe_runtime;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO fbe_runtime;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO fbe_runtime;
+    `);
+    output(migrate(config, trialDatabase));
+    const trialRuntime = new URL(workerUrl);
+    trialRuntime.pathname = `/${trialDatabase}`;
+    const trialEnv = {
+      ...runtimeEnv, DATABASE_URL: databaseUrl(trialDatabase), FBE_TRIAL_RUNTIME_URL: trialRuntime.toString(),
+      WEB_ORIGIN: process.env.FBE_TRIAL_WEB_ORIGIN ?? "http://localhost:3000",
+      BETTER_AUTH_URL: process.env.FBE_TRIAL_API_ORIGIN ?? "http://localhost:3001",
+      FBE_FIXTURE_DIRECTORY: temp,
+    };
+    output(execute("pnpm", ["exec", "tsx", "database/seed.ts"],
+      { env: { ...trialEnv, ALLOW_SYNTHETIC_SEED: "true" } }));
+    const tested = execute(process.execPath, ["scripts/verify-center-trial.mjs"], { env: trialEnv });
+    output(tested);
+  }
+
   console.log(JSON.stringify({
     legacyMigrations: previousHistory.length, upgradedMigrations: applied.length, returnedMigrations: previousHistory.length,
     reconciledTables: before.length, legacyRows: Object.fromEntries(before.filter(item => item.rows > 0).map(item => [item.table, item.rows])),
     rowDigestsMatched: true, attachmentsVerified: manifest.length, orphanedAuthorshipRejectedAtomically: true,
     runtimeCenterPrivilegesVerified: true, runtimeAccountBridgeVerified: true,
+    disabledCenterOwnerRejected: true, missingCenterPolicyRejected: true,
+    isolatedMigrations: isolated.length, returnedFromIsolation: applied.length,
+    inconsistentIsolationUpgradeRejectedAtomically: true,
+    twoCenterChromiumVerified: process.argv.includes("--trial"),
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
   }, null, 2));
 } catch (error) {

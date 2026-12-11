@@ -21,6 +21,7 @@ export class InvitationsController {
   @Header("Cache-Control", "no-store, private")
   activate(@Req() request: Request, @Body() body: unknown) {
     assertCookieMutationOrigin(request, loadConfig().webOrigin);
-    return this.invitations.activate(body);
+    const center = request.headers["x-fbe-center"];
+    return this.invitations.activate(body, typeof center === "string" ? center : undefined);
   }
 }

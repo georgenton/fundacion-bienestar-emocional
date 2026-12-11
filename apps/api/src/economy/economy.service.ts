@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeAccount, capabilities, portalPatient, type ActorContext } from "@fbe/access-policy";
-import { prisma, type Prisma } from "@fbe/database";
+import { activeAccount, capabilities, localName, localPerson, portalPatient, type ActorContext } from "@fbe/access-policy";
+import { centerPrisma as prisma, currentCenter, type Prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
 import { audited, audit, conflict, unavailable } from "../clinical/clinical-access.js";
-import { decodeTextFile, discardPrivate, maxStoredBytes, readPrivate, sha256, storePrivate } from "../clinical/private-files.js";
+import { decodeTextFile, discardPrivate, readPrivate, requireAttachmentCapacity, sha256, storePrivate } from "../clinical/private-files.js";
 import { choice, integer, invalid, object, text, uuid, type Input } from "../operations/input.js";
 import { balance, bookingRoot, currentBooking, funds, maxMinor, scaledMinor, usd } from "./ledger.js";
 
@@ -122,7 +122,8 @@ export class EconomyService {
         people: staff ? await db.person.findMany({ where: { synthetic: true, archivedAt: null },
           select: { id: true, displayName: true }, orderBy: { displayName: "asc" }, take: 100 }) : [],
         professionals: staff ? await db.userAccount.findMany({ where: activeAccount("PROFESSIONAL", now),
-          select: { id: true, person: { select: { displayName: true } } }, take: 100 }) : [],
+          select: { id: true, ...localPerson(actor.centerId) }, take: 100 })
+          .then(accounts => accounts.map(account => ({ id: account.id, person: localName(account) }))) : [],
       };
     }));
   }
@@ -140,7 +141,9 @@ export class EconomyService {
       } else {
         await this.policy.requireCurrentCapability(db, actor, permissions[action], now);
       }
-      const prior = await db.financeCommand.findUnique({ where: { actorId_key: { actorId: actor.accountId, key } } });
+      const prior = await db.financeCommand.findUnique({
+        where: { centerId_actorId_key: { centerId: actor.centerId, actorId: actor.accountId, key } },
+      });
       if (prior) {
         if (prior.fingerprint !== fingerprint) conflict("REQUEST_ID_CONFLICT");
         return { id: prior.outcome };
@@ -174,7 +177,9 @@ export class EconomyService {
         const reference = text(input.reference, 5, 48).toUpperCase();
         if (!/^SYN-[A-Z0-9-]+$/.test(reference)) invalid("SYNTHETIC_REFERENCE_REQUIRED");
         const amountMinor = amount(input);
-        if (await db.moneyReceipt.findUnique({ where: { reference } })) conflict("PAYMENT_REFERENCE_EXISTS");
+        if (await db.moneyReceipt.findUnique({ where: { centerId_reference: { centerId: currentCenter(), reference } } })) {
+          conflict("PAYMENT_REFERENCE_EXISTS");
+        }
         return (await db.moneyReceipt.create({ data: { obligationId, payerId, declaredById: accountId, kind,
           reference, amountMinor, currency: usd } })).id;
       }
@@ -308,14 +313,15 @@ export class EconomyService {
         return await agendaTransaction(async (db, now) => {
           await db.$executeRaw`SELECT pg_advisory_xact_lock(614023008)`;
           const receipt = await this.authorizeEvidence(db, actor, now, receiptId);
-          const prior = await db.financeCommand.findUnique({ where: { actorId_key: { actorId: actor.accountId, key } } });
+          const prior = await db.financeCommand.findUnique({
+            where: { centerId_actorId_key: { centerId: actor.centerId, actorId: actor.accountId, key } },
+          });
           if (prior) {
             if (prior.fingerprint !== fingerprint) conflict("REQUEST_ID_CONFLICT");
             return { id: prior.outcome };
           }
           if (receipt.verifiedAt) conflict("FINANCIAL_STATE_CHANGED");
-          const total = await db.privateAttachment.aggregate({ _sum: { bytes: true } });
-          if ((total._sum.bytes ?? 0) + document.length > maxStoredBytes) conflict("SYNTHETIC_ATTACHMENT_BUDGET");
+          await requireAttachmentCapacity(db, document.length);
           attempted = true;
           await storePrivate(storageKey, document);
           const file = await db.privateAttachment.create({ data: {

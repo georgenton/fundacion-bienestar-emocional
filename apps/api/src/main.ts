@@ -2,8 +2,11 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { json, type RequestHandler } from "express";
 import cors from "cors";
+import { defer, lastValueFrom } from "rxjs";
 import { toNodeHandler } from "better-auth/node";
-import { FOUNDATION_CENTER_ID } from "@fbe/access-policy";
+import { assertCenterRuntime, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
+import { centerTrialEnabled, inCenter } from "@fbe/database";
+import type { AuthenticatedRequest } from "./auth/authenticated-request.js";
 import { loadConfig } from "@fbe/config";
 import { AppModule } from "./app.module.js";
 import { getAuth } from "./auth/auth.js";
@@ -12,6 +15,7 @@ import { SafeLogger } from "./logging/safe-logger.js";
 
 export async function createApp() {
   const config = loadConfig();
+  await assertCenterRuntime();
   const logger = new SafeLogger();
   const app = await NestFactory.create(AppModule, { bodyParser: false, logger });
   const express = app.getHttpAdapter().getInstance();
@@ -23,16 +27,18 @@ export async function createApp() {
       methods: ["GET", "POST", "DELETE", "OPTIONS"],
     }),
   );
-  const foundationOnly: RequestHandler = (request, response, next) => {
+  const centerRequest: RequestHandler = (request, response, next) => {
     const requestedCenter = request.headers["x-fbe-center"];
-    if (requestedCenter === undefined || requestedCenter === FOUNDATION_CENTER_ID) {
+    response.setHeader("Cache-Control", "no-store, private");
+    if (requestedCenter === undefined || requestedCenter === FOUNDATION_CENTER_ID ||
+        (centerTrialEnabled() && typeof requestedCenter === "string" &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestedCenter))) {
       next();
       return;
     }
-    response.setHeader("Cache-Control", "no-store, private");
     response.status(403).json({ code: "CENTER_NOT_AVAILABLE" });
   };
-  express.use("/api", foundationOnly);
+  express.use("/api", centerRequest);
   express.all("/api/auth/*splat", toNodeHandler(getAuth()));
   const clinicalHeaders: RequestHandler = (_request, response, next) => {
     response.setHeader("Cache-Control", "no-store, private");
@@ -42,6 +48,15 @@ export async function createApp() {
   express.use(["/api/clinical", "/api/economy", "/api/portal"], clinicalHeaders);
   express.use(json({ limit: "64kb" }));
 
+  app.useGlobalInterceptors({
+    intercept(context, next) {
+      const request = context.switchToHttp().getRequest<Partial<AuthenticatedRequest>>();
+      return request.actor
+        ? defer(() => inCenter(request.actor!.centerId, () => lastValueFrom(next.handle())))
+        : next.handle();
+    },
+  });
+
   app.useGlobalFilters(new SafeExceptionFilter(logger));
   await app.init();
   return app;
@@ -50,7 +65,8 @@ export async function createApp() {
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
   const app = await createApp();
-  await app.listen(config.apiPort, "0.0.0.0");
+  const loopback = new URL(config.authUrl).hostname === "[::1]" ? "::1" : "127.0.0.1";
+  await app.listen(config.apiPort, centerTrialEnabled() ? loopback : "0.0.0.0");
 }
 
 if (process.env.NODE_ENV !== "test") {

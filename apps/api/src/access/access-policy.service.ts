@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from "@nestjs/common";
-import { activePeriod, CaseAccessPolicy, foundationMembershipScope, type ActorContext } from "@fbe/access-policy";
-import { prisma, type Prisma } from "@fbe/database";
+import { activePeriod, CaseAccessPolicy, centerMembershipScope, type ActorContext } from "@fbe/access-policy";
+import { centerPrisma as prisma, type Prisma } from "@fbe/database";
 
 @Injectable()
 export class AccessPolicyService extends CaseAccessPolicy {
@@ -23,7 +23,7 @@ export class AccessPolicyService extends CaseAccessPolicy {
     const grant = await db.accountRole.findFirst({
       where: {
         accountId: actor.accountId, centerId: actor.centerId, ...activePeriod(at),
-        membership: foundationMembershipScope,
+        membership: centerMembershipScope(actor.centerId),
         account: { status: "ACTIVE" },
         role: { capabilities: { some: { capability: { code: capability } } } },
       },

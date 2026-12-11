@@ -145,7 +145,11 @@ describe("Personas y agenda con PostgreSQL", () => {
 
     const competing = await Promise.all([activate(invite.token), activate(invite.token), activate(invite.token)]);
     expect(competing.map(result => result.status).sort()).toEqual([201, 400, 400]);
-    expect((await prisma.userAccount.findUnique({ where: { personId } }))?.status).toBe("ACTIVE");
+    const membership = await prisma.centerMembership.findFirstOrThrow({
+      where: { personId }, include: { account: true },
+    });
+    expect(membership.account.status).toBe("ACTIVE");
+    expect(membership.account.personId).toBeNull();
     expect((await prisma.caseParticipant.findFirstOrThrow({ where: { caseId, personId } })).id).toBe(participation.id);
     expect(await prisma.person.count({ where: { contactEmail: shared } })).toBe(2);
 

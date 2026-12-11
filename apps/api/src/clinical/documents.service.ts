@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { caseActions, clinicalAssignment, portalPatient, type ActorContext } from "@fbe/access-policy";
-import { prisma, type Prisma } from "@fbe/database";
+import { centerPrisma as prisma, type Prisma } from "@fbe/database";
 import { object, text, uuid } from "../operations/input.js";
 import { audit, audited, clinicalTransaction, conflict, requireAssignment, unavailable } from "./clinical-access.js";
 import { casePatient } from "./consents.service.js";
-import { decodeTextFile, discardPrivate, maxStoredBytes, readPrivate, sha256, storePrivate } from "./private-files.js";
+import { decodeTextFile, discardPrivate, readPrivate, requireAttachmentCapacity, sha256, storePrivate } from "./private-files.js";
 import { PracticesService } from "./practices.service.js";
 
 const fileDetails = {
@@ -65,8 +65,7 @@ export class DocumentsService {
             ...owner, id: previousId, kind, consentId, replacement: null,
           }, select: { version: true } });
           if (previousId && !prior) conflict("ATTACHMENT_VERSION_CHANGED");
-          const sizes = await db.privateAttachment.aggregate({ _sum: { bytes: true } });
-          if ((sizes._sum.bytes ?? 0) + document.length > maxStoredBytes) conflict("SYNTHETIC_ATTACHMENT_BUDGET");
+          await requireAttachmentCapacity(db, document.length);
           storageAttempted = true;
           await storePrivate(storageKey, document);
           const item = await db.privateAttachment.create({ data: {

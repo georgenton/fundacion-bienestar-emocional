@@ -134,6 +134,7 @@ enum CenterMembershipStatus {
 }
 
 model Center {
+  trialOnly Boolean @default(false)
   id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   slug        String       @unique
   name        String
@@ -174,8 +175,16 @@ model CenterMembership {
   @@index([accountId])
 }
 
+model GlobalIdentityEvent {
+  id         BigInt   @id @default(autoincrement())
+  actorId    String   @db.Uuid
+  targetId   String   @db.Uuid
+  action     String
+  occurredAt DateTime @default(now())
+}
+
 model Person {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   displayName  String
@@ -204,14 +213,14 @@ model UserAccount {
   id                   String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   authUserId           String                @unique
   // Vínculo histórico de la Fundación. El alcance de sesión se resuelve por membresía.
-  personId             String                @unique @db.Uuid
+  personId             String?               @unique @db.Uuid
   status               AccountStatus         @default(INVITED)
   mfaRequired          Boolean               @default(false)
   disabledAt           DateTime?
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
   authUser             AuthUser              @relation(fields: [authUserId], references: [id], onDelete: Restrict)
-  person               Person                @relation(fields: [personId], references: [id], onDelete: Restrict)
+  person               Person?               @relation(fields: [personId], references: [id], onDelete: Restrict)
   roles                AccountRole[]
   memberships          CenterMembership[]
   assignments          CaseAssignment[]
@@ -239,7 +248,7 @@ model UserAccount {
   fileShares                AttachmentShare[]
   handledRequests           InformationRequest[] @relation("RequestHandler")
 
-  reminderPreference ReminderPreference?
+  reminderPreferences ReminderPreference[]
   reminderJobs ReminderJob[]
   financeCommands FinanceCommand[]
   settlements Settlement[]
@@ -259,7 +268,7 @@ model Role {
 }
 
 model AccountInvitation {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tokenDigest        String      @unique
@@ -298,7 +307,7 @@ model RoleCapability {
 }
 
 model AccountRole {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   accountId String      @db.Uuid
   roleId    String      @db.Uuid
   startsAt  DateTime    @default(now())
@@ -313,7 +322,7 @@ model AccountRole {
 }
 
 model CareCase {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   referenceCode       String
@@ -339,7 +348,7 @@ model CareCase {
 }
 
 model CaseParticipant {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   id           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   caseId       String          @db.Uuid
   personId     String          @db.Uuid
@@ -374,7 +383,7 @@ model CaseAssignment {
 }
 
 model AuditEvent {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id             BigInt        @id @default(autoincrement())
   actorAccountId String?       @db.Uuid
@@ -418,7 +427,7 @@ enum CancellationParty {
 }
 
 model ServiceDefinition {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name            String
@@ -446,7 +455,7 @@ model ServiceProfessional {
 }
 
 model ProfessionalHours {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   professionalId String      @db.Uuid
   weekday        Int
@@ -454,11 +463,11 @@ model ProfessionalHours {
   closesMinute   Int
   professional   UserAccount @relation(fields: [professionalId], references: [id], onDelete: Restrict)
 
-  @@id([professionalId, weekday])
+  @@id([centerId, professionalId, weekday])
 }
 
 model ProfessionalAbsence {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   professionalId String      @db.Uuid
@@ -525,7 +534,7 @@ model Appointment {
 }
 
 model AgendaRequest {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   actorId     String      @db.Uuid
   key         String
@@ -534,7 +543,7 @@ model AgendaRequest {
   createdAt   DateTime    @default(now()) @db.Timestamptz(3)
   actor       UserAccount @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
-  @@id([actorId, key])
+  @@id([centerId, actorId, key])
 }
 
 enum ConsentPurpose {
@@ -548,7 +557,7 @@ enum ConsentMedium {
 }
 
 model ConsentTemplate {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   purpose   ConsentPurpose
@@ -670,7 +679,7 @@ enum PracticeState {
 }
 
 model Practice {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                 String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   internId           String              @db.Uuid
@@ -856,7 +865,7 @@ model Obligation {
 }
 
 model MoneyReceipt {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   obligationId String? @db.Uuid
@@ -866,7 +875,7 @@ model MoneyReceipt {
   kind ReceiptKind
   amountMinor Int
   currency String @db.VarChar(3)
-  reference String @unique
+  reference String
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   verifiedAt DateTime? @db.Timestamptz(3)
   obligation Obligation? @relation(fields: [obligationId], references: [id], onDelete: Restrict)
@@ -874,6 +883,7 @@ model MoneyReceipt {
   applications PaymentApplication[]
   refunds PaymentRefund[]
   attachments PrivateAttachment[]
+  @@unique([centerId, reference])
   @@index([payerId])
 }
 
@@ -926,7 +936,7 @@ model PaymentRefund {
 }
 
 model Settlement {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   professionalId String @db.Uuid
@@ -959,14 +969,14 @@ model SettlementLine {
 }
 
 model FinanceCommand {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   actorId String @db.Uuid
   key String
   fingerprint String
   outcome String @db.Uuid
   actor UserAccount @relation(fields: [actorId], references: [id], onDelete: Restrict)
-  @@id([actorId,key])
+  @@id([centerId, actorId, key])
 }
 
 enum ReminderState {
@@ -976,12 +986,13 @@ enum ReminderState {
 }
 
 model ReminderPreference {
-  centerId String @default("291b5cb7-32dc-48a1-8988-538059a1bccb") @db.Uuid
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
-  accountId String @id @db.Uuid
+  accountId String @db.Uuid
   enabled Boolean
   updatedAt DateTime @db.Timestamptz(3)
   account UserAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  @@id([centerId, accountId])
 }
 
 model ReminderJob {

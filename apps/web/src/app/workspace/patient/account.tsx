@@ -14,9 +14,10 @@ const amountDisplay = new Intl.NumberFormat("es-EC", { minimumFractionDigits: 2,
 export const portalMoney = (cents: number, currency: string) => `${currency} ${amountDisplay.format(cents / 100)}`;
 const waiting = "Pago declarado · pendiente de revisión";
 
-export function PatientAccount({ value, error, appointmentId, request, refresh }: {
+export function PatientAccount({ value, error, appointmentId, request, refresh, paymentAttempts }: {
   value: PatientEconomy | undefined; error: string; appointmentId: string | undefined;
   request: Requester; refresh: () => void;
+  paymentAttempts: () => Map<string, string>;
 }) {
   const [selected, setSelected] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -26,7 +27,6 @@ export function PatientAccount({ value, error, appointmentId, request, refresh }
   const [formError, setFormError] = useState("");
   const [sentId, setSentId] = useState("");
   const inFlight = useRef(false);
-  const attempted = useRef(new Map<string, string>());
   const obligations = value?.obligations ?? [];
   const obligation = obligations.find(item => item.id === selected) ?? (formOpen ? undefined
     : obligations.find(item => item.appointmentId === appointmentId) ?? obligations[0]);
@@ -47,18 +47,20 @@ export function PatientAccount({ value, error, appointmentId, request, refresh }
       return;
     }
 
-    const identity = JSON.stringify([obligation.id, amountMinor, enteredReference]);
-    const requestId = attempted.current.get(identity) ?? crypto.randomUUID();
-    attempted.current.set(identity, requestId);
     inFlight.current = true;
     setBusy(true);
     setFormError("");
     try {
+      const attempted = paymentAttempts();
+      const fields = new TextEncoder().encode(JSON.stringify([obligation.id, amountMinor, enteredReference]));
+      const identity = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", fields))));
+      const requestId = attempted.get(identity) ?? crypto.randomUUID();
+      attempted.set(identity, requestId);
       const result = await request<{ id: string }>("economy/commands", {
         action: "DECLARE", kind: "PAYMENT", obligationId: obligation.id, amountMinor, currency: "USD",
         reference: enteredReference || `SYN-PORTAL-${requestId.toUpperCase()}`, requestId,
       });
-      attempted.current.delete(identity);
+      attempted.delete(identity);
       setSentId(result.id);
       setFormOpen(false);
       setDollars("");

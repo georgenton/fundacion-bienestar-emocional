@@ -1,6 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeRole, capabilities, type ActorContext } from "@fbe/access-policy";
-import { AppointmentModality, prisma, type Prisma } from "@fbe/database";
+import { activeAccount, activeRole, capabilities, centerMembershipScope, type ActorContext } from "@fbe/access-policy";
+import { AppointmentModality, centerPrisma as prisma, type Prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, flag, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
 import { agendaTransaction } from "./agenda-transaction.js";
@@ -22,17 +22,22 @@ export class CatalogService {
           tariffs: { orderBy: { startsAt: "desc" }, take: 20 },
         },
       }),
-      prisma.userAccount.findMany({
-        where: { status: "ACTIVE", person: { synthetic: true, archivedAt: null }, roles: { some: activeRole("PROFESSIONAL", now) } },
+      prisma.centerMembership.findMany({
+        where: { ...centerMembershipScope(actor.centerId), account: { status: "ACTIVE" },
+          person: { synthetic: true, archivedAt: null }, roles: { some: activeRole("PROFESSIONAL", now) } },
         orderBy: { person: { displayName: "asc" } }, take: 100,
         select: {
-          id: true, person: { select: { displayName: true } },
-          workingHours: { orderBy: { weekday: "asc" } },
-          absences: { where: { endsAt: { gt: now } }, orderBy: { startsAt: "asc" }, take: 50 },
+          accountId: true, person: { select: { displayName: true } },
+          account: { select: {
+            workingHours: { where: { centerId: actor.centerId }, orderBy: { weekday: "asc" } },
+            absences: { where: { centerId: actor.centerId, endsAt: { gt: now } }, orderBy: { startsAt: "asc" }, take: 50 },
+          } },
         },
       }),
     ]);
-    return { services, professionals, timezone: "America/Guayaquil" };
+    return { services, professionals: professionals.map(({ accountId, account, person }) => ({
+      id: accountId, person, ...account,
+    })), timezone: "America/Guayaquil" };
   }
 
   async saveService(actor: ActorContext, body: unknown) {
@@ -83,7 +88,7 @@ export class CatalogService {
         return { professionalId, weekday, enabled };
       }
       return db.professionalHours.upsert({
-        where: { professionalId_weekday: { professionalId, weekday } },
+        where: { centerId_professionalId_weekday: { centerId: actor.centerId, professionalId, weekday } },
         create: { professionalId, weekday, opensMinute, closesMinute },
         update: { opensMinute, closesMinute },
       });
@@ -150,7 +155,7 @@ export class CatalogService {
 
   private async requireProfessional(db: Prisma.TransactionClient, id: string, at: Date) {
     const professional = await db.userAccount.findFirst({
-      where: { id, status: "ACTIVE", person: { synthetic: true, archivedAt: null }, roles: { some: activeRole("PROFESSIONAL", at) } },
+      where: { id, ...activeAccount("PROFESSIONAL", at) },
       select: { id: true },
     });
     if (!professional) invalid("PROFESSIONAL_NOT_ELIGIBLE");

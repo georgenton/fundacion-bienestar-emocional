@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { activeAccount, capabilities, practiceMember, practiceScope, type ActorContext } from "@fbe/access-policy";
+import { activeAccount, capabilities, localName, localPerson, practiceMember, practiceScope, type ActorContext } from "@fbe/access-policy";
 import { ActivityKind, PracticeState, type Prisma, type Practice } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, flag, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
@@ -32,11 +32,14 @@ export class PracticesService {
     return clinicalTransaction(async (db, now) => {
       const coordinator = actor.capabilities.includes(capabilities.practiceCoordinate);
       if (coordinator) await this.policy.requireCurrentCapability(db, actor, capabilities.practiceCoordinate, now);
-      return db.practice.findMany({ where: coordinator ? {} : practiceScope(actor),
-        include: { intern: { select: { person: { select: { displayName: true } } } },
-          supervisor: { select: { person: { select: { displayName: true } } } },
+      const practices = await db.practice.findMany({ where: coordinator ? {} : practiceScope(actor),
+        include: { intern: { select: localPerson(actor.centerId) },
+          supervisor: { select: localPerson(actor.centerId) },
           _count: { select: { notes: { where: { status: "IN_REVIEW" } }, activities: { where: { status: "PENDING" } } } } },
         orderBy: { startsAt: "desc" }, take: 80 });
+      return practices.map(({ intern, supervisor, ...practice }) => ({
+        ...practice, intern: { person: localName(intern) }, supervisor: { person: localName(supervisor) },
+      }));
     });
   }
 

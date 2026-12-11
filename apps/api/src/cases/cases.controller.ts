@@ -8,7 +8,7 @@ import {
   Req,
   UseGuards,
 } from "@nestjs/common";
-import { prisma } from "@fbe/database";
+import { centerPrisma as prisma } from "@fbe/database";
 import { SessionGuard } from "../auth/session.guard.js";
 import type { AuthenticatedRequest } from "../auth/authenticated-request.js";
 import { AccessPolicyService } from "../access/access-policy.service.js";

@@ -5,7 +5,6 @@ import { localDay, modalities, moveDay, clockLabel, timezone, toInstant, type Mo
 import type { Requester } from "../common";
 import { Loading, useResource } from "../clinical/shared";
 import { Consultation, type Navigate } from "./consultation";
-import { foundationName } from "../appearance";
 
 export type JourneyAppointment = {
   id: string;
@@ -27,8 +26,9 @@ const longDay = new Intl.DateTimeFormat("es-EC", {
   dateStyle: "full", timeZone: timezone,
 });
 
-export function Journey({ request, guard, home }: {
+export function Journey({ request, guard, home, centerName }: {
   request: Requester; guard: RefObject<Navigate | null>; home: RefObject<(() => void) | null>;
+  centerName: string;
 }) {
   const [day, setDay] = useState(localDay);
   const [selection, setSelection] = useState<{ appointment: JourneyAppointment; resumeDraft: boolean }>();
@@ -41,13 +41,13 @@ export function Journey({ request, guard, home }: {
 
   useImperativeHandle(home, () => showDay);
   return selection ? <Consultation key={selection.appointment.id} appointment={selection.appointment}
-    resumeDraft={selection.resumeDraft} request={request} guard={guard} onBack={showDay} />
-    : <Day key={`${day}-${refresh}`} day={day} request={request}
+    resumeDraft={selection.resumeDraft} request={request} guard={guard} onBack={showDay} centerName={centerName} />
+    : <Day key={`${day}-${refresh}`} day={day} request={request} centerName={centerName}
       setDay={setDay} open={(appointment, resumeDraft) => setSelection({ appointment, resumeDraft })} />;
 }
 
-function Day({ request, day, setDay, open }: {
-  request: Requester; day: string;
+function Day({ request, day, setDay, open, centerName }: {
+  request: Requester; day: string; centerName: string;
   setDay: (day: string) => void; open: (appointment: JourneyAppointment, resumeDraft: boolean) => void;
 }) {
   const query = new URLSearchParams({
@@ -66,7 +66,7 @@ function Day({ request, day, setDay, open }: {
   return <section className="journey-day">
     <div className="journey-page-heading">
       <div>
-        <p className="journey-kicker">{foundationName}</p>
+        <p className="journey-kicker">{centerName}</p>
         <h1>Mi jornada</h1>
         <p className="journey-muted">{longDay.format(new Date(toInstant(`${day}T12:00:00`)))}
           {day === localDay() && <> · <time className="journey-clock">{clockLabel(new Date(now).toISOString())}</time></>}

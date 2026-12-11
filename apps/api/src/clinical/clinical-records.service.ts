@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { caseActions, currentConsent, type ActorContext } from "@fbe/access-policy";
+import { caseActions, currentConsent, localName, localPerson, type ActorContext } from "@fbe/access-policy";
 import { type ClinicalNote, type Prisma } from "@fbe/database";
 import { choice, integer, object, text, uuid } from "../operations/input.js";
 import { audit, audited, clinicalTransaction, conflict, requireAssignment, unavailable } from "./clinical-access.js";
@@ -47,8 +47,8 @@ export class ClinicalRecordsService {
         db.clinicalNote.findMany({
           where: { encounter: { caseId }, AND: metadataScope },
           select: { id: true, encounterId: true, status: true, authorFunction: true,
-            author: { select: { person: { select: { displayName: true } } } },
-            practice: { select: { supervisor: { select: { person: { select: { displayName: true } } } } } },
+            author: { select: localPerson(actor.centerId) },
+            practice: { select: { supervisor: { select: localPerson(actor.centerId) } } },
           },
           orderBy: { recordedAt: "asc" },
         }),
@@ -66,7 +66,7 @@ export class ClinicalRecordsService {
           documentation: { total: entries.length, validated: entries.length - pending.length, pending: pending.length },
           pendingNotes: pending.map(note => ({
             id: note.id, status: note.status, authorFunction: note.authorFunction,
-            responsibleName: note.practice?.supervisor.person.displayName ?? note.author.person.displayName,
+            responsibleName: localName(note.practice?.supervisor ?? note.author).displayName,
           })),
         };
       });

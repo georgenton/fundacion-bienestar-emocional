@@ -5,7 +5,7 @@ import { dateLabel, explain, modalities, toInstant, type CaseSummary, type Catal
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
 
 type Person = {
-  id: string; displayName: string; contactEmail: string | null; userAccount: { status: string } | null;
+  id: string; displayName: string; contactEmail: string | null; userAccount: { id: string; status: string } | null;
 };
 type Assignment = {
   id: string; startsAt: string; endsAt: string | null; revokedAt: string | null; allowedActions: string[];
@@ -21,8 +21,8 @@ function accessLabel(person: PersonDetail) {
   return person.membershipStatus === "ACTIVE" ? "Cuenta vinculada · Activa" : "Cuenta vinculada · Sin acceso al centro";
 }
 
-export function People({ request, catalog, book }: {
-  request: Requester; catalog: Catalog; book: (caseId: string) => void;
+export function People({ request, catalog, book, canRevoke }: {
+  request: Requester; catalog: Catalog; book: (caseId: string) => void; canRevoke: boolean;
 }) {
   const [people, setPeople] = useState<Person[]>([]);
   const [selected, setSelected] = useState("");
@@ -94,15 +94,15 @@ export function People({ request, catalog, book }: {
       </section>
       <section className="panel">
         {!person ? <p className="muted">{selected ? "Cargando ficha…" : "Seleccione una persona para ver su ficha."}</p> : (
-          <PersonCard key={person.id} person={person} catalog={catalog} request={request} refresh={refresh} book={book} />
+          <PersonCard key={person.id} person={person} catalog={catalog} request={request} refresh={refresh} book={book} canRevoke={canRevoke} />
         )}
       </section>
     </div>
   );
 }
 
-function PersonCard({ person, catalog, request, refresh, book }: {
-  person: PersonDetail; catalog: Catalog; request: Requester; refresh: () => void; book: (caseId: string) => void;
+function PersonCard({ person, catalog, request, refresh, book, canRevoke }: {
+  person: PersonDetail; catalog: Catalog; request: Requester; refresh: () => void; book: (caseId: string) => void; canRevoke: boolean;
 }) {
   const [serviceId, setServiceId] = useState("");
   const services = catalog.services.filter(service => service.enabled);
@@ -110,6 +110,14 @@ function PersonCard({ person, catalog, request, refresh, book }: {
   return (
     <>
       <h2>{person.displayName}</h2>
+      {canRevoke && person.userAccount && person.membershipStatus === "ACTIVE" && <details className="action-details">
+        <summary>Retirar acceso al centro</summary>
+        <SubmitForm label="Confirmar retiro" submit={async () => {
+          await request(`accounts/${person.userAccount!.id}/revoke-membership`, {});
+          refresh();
+          return "Membresía revocada.";
+        }}><p>La cuenta conserva sus accesos a otros centros.</p></SubmitForm>
+      </details>}
       <dl className="facts">
         <div><dt>Contacto</dt><dd>{person.contactEmail ?? "Sin correo"}</dd></div>
         <div><dt>Acceso</dt><dd>{accessLabel(person)}</dd></div>

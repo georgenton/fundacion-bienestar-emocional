@@ -129,7 +129,7 @@ async function enrollMfa(email: string, password: string) {
 async function run(): Promise<void> {
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
-      "AuditEvent", "CaseAssignment", "CaseParticipant", "CareCase", "ServiceDefinition",
+      "AuditEvent", "GlobalIdentityEvent", "CaseAssignment", "CaseParticipant", "CareCase", "ServiceDefinition",
       "AccountInvitation", "AccountRole", "RoleCapability", "Capability", "Role", "UserAccount", "Person",
       "twoFactor", "session", "account", "verification", "user"
     RESTART IDENTITY CASCADE
@@ -218,7 +218,7 @@ async function run(): Promise<void> {
     ],
   });
 
-  const localDirectory = resolve(process.cwd(), ".local");
+  const localDirectory = resolve(process.env.FBE_FIXTURE_DIRECTORY ?? ".local");
   await mkdir(localDirectory, { recursive: true, mode: 0o700 });
   await writeFile(
     resolve(localDirectory, "demo-credentials.json"),

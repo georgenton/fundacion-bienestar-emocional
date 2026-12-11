@@ -215,12 +215,12 @@ describe("Prácticas y documentos privados", () => {
     status(await post(casePath(`notes/${returned.id}`), "supervisorB", {
       operation: "RETURN", version: 2, remarks: "Aporte sintético pendiente de revisión posterior.",
     }), 201);
-    const responsible = await prisma.userAccount.findUniqueOrThrow({
-      where: { id: fixtures.supervisorB!.accountId }, include: { person: true },
+    const responsible = await prisma.person.findUniqueOrThrow({
+      where: { id: fixtures.supervisorB!.personId },
     });
     const pendingNotes = [
-      { id: draft.id, status: "DRAFT", authorFunction: "INTERN", responsibleName: responsible.person.displayName },
-      { id: returned.id, status: "RETURNED", authorFunction: "INTERN", responsibleName: responsible.person.displayName },
+      { id: draft.id, status: "DRAFT", authorFunction: "INTERN", responsibleName: responsible.displayName },
+      { id: returned.id, status: "RETURNED", authorFunction: "INTERN", responsibleName: responsible.displayName },
     ];
     const own = status(await get(casePath(), "intern"), 200).encounters.find((item: { id: string }) => item.id === encounterId);
     expect(own.documentation).toEqual({ total: 3, validated: 1, pending: 2 });

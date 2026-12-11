@@ -9,7 +9,8 @@ import { readFile, rm } from "node:fs/promises";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { loadConfig } from "@fbe/config";
-import { prisma } from "@fbe/database";
+import * as database from "@fbe/database";
+const prisma = database.foundationOperationalClient?.() ?? database.prisma;
 import { getAuth, getEnrollmentAuth, closeAuthPool } from "./apps/api/dist/auth/auth.js";
 
 const config = loadConfig();
@@ -109,7 +110,11 @@ try {
   assert([200, 201].includes(activation.status), "ACTIVATION_" + activation.status);
   const reused = await raw("invitations/activate", "POST", { token, password: password + "x" });
   assert(reused.status >= 400 && reused.status < 500, "INVITATION_REUSE");
-  const linked = await prisma.userAccount.findFirstOrThrow({ where: { personId: person.id } });
+  const linked = database.foundationOperationalClient
+    ? (await prisma.centerMembership.findUniqueOrThrow({
+      where: { centerId_personId: { centerId: database.FOUNDATION_CENTER_ID, personId: person.id } }, include: { account: true },
+    })).account
+    : await prisma.userAccount.findFirstOrThrow({ where: { personId: person.id } });
   created.push({ id: linked.id, authUserId: linked.authUserId });
   const patient = { ...linked, cookie: await session(email, password) };
   const mine = await read("cases", patient);
@@ -230,11 +235,11 @@ try {
     " code=" + safe(error?.code) + " auth_code=" + safe(error?.body?.code));
   process.exitCode = 1;
 } finally {
-  if (created.length) await prisma.$transaction([
-    prisma.userAccount.updateMany({ where: { id: { in: created.map(v => v.id) } }, data: { status: "DISABLED", disabledAt: new Date() } }),
-    prisma.authSession.deleteMany({ where: { userId: { in: created.map(v => v.authUserId) } } }),
-  ]);
+  if (created.length) await prisma.$transaction(async db => {
+    await db.userAccount.updateMany({ where: { id: { in: created.map(v => v.id) } }, data: { status: "DISABLED", disabledAt: new Date() } });
+    await db.authSession.deleteMany({ where: { userId: { in: created.map(v => v.authUserId) } } });
+  });
   console.log("cleanup=accounts_disabled count=" + created.length + " sessions_removed=true");
   await closeAuthPool();
-  await prisma.$disconnect();
+  await database.prisma.$disconnect();
 }
