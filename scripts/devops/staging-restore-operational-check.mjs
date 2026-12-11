@@ -6,11 +6,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "@fbe/config";
-import { prisma } from "@fbe/database";
+import * as database from "@fbe/database";
 import { revealMeetLink } from "./apps/api/dist/portal/meet-links.js";
 
 const { hashPassword } = await import("/workspace/apps/api/node_modules/better-auth/dist/crypto/index.mjs");
 const config = loadConfig();
+const prisma = database.foundationOperationalClient?.() ?? database.prisma;
+const accountFor = personId => database.foundationOperationalClient
+  ? prisma.centerMembership.findUniqueOrThrow({
+    where: { centerId_personId: { centerId: database.FOUNDATION_CENTER_ID, personId } }, include: { account: true },
+  }).then(({ account }) => account)
+  : prisma.userAccount.findFirstOrThrow({ where: { personId } });
 if (!config.syntheticDataOnly || config.allowSyntheticSeed) throw Error("SYNTHETIC_GUARD");
 const reviewCase = process.env.FBE_REVIEW_CASE;
 if (!/^[0-9a-f-]{36}$/.test(reviewCase ?? "")) throw Error("REVIEW_CASE");
@@ -91,7 +97,7 @@ async function prepare(accountId) {
   check(changed.count === 1, "COPY_CREDENTIAL");
   return { email: account.authUser.email, password, accountId };
 }
-const reviewPatient = await prisma.userAccount.findFirstOrThrow({ where: { personId: patientParticipant.personId } });
+const reviewPatient = await accountFor(patientParticipant.personId);
 const suffix = /fbe-revision-paciente-([0-9a-f]{8})@/.exec((await prisma.person.findUniqueOrThrow({ where: { id: patientParticipant.personId } })).contactEmail)[1];
 const unrelatedAuth = await prisma.authUser.findFirstOrThrow({ where: { email: { startsWith: `fbe-revision-patient-${suffix}-` } } });
 const unrelated = await prisma.userAccount.findFirstOrThrow({ where: { authUserId: unrelatedAuth.id } });
@@ -134,7 +140,7 @@ const current = await prisma.appointment.findFirst({ where: { status: "CONFIRMED
   include: { meeting: true, careCase: { include: { participants: true } } }, orderBy: { startsAt: "asc" } });
 if (current) {
   const holder = current.careCase.participants.find(p => p.kind === "PATIENT" && p.portalAccess);
-  const holderAccount = await prisma.userAccount.findFirstOrThrow({ where: { personId: holder.personId } });
+  const holderAccount = await accountFor(holder.personId);
   const joiner = await prepare(holderAccount.id);
   const joinCookie = cookies(await call("auth/sign-in/email", 200, { email: joiner.email, password: joiner.password }));
   const joined = await (await call("portal/video/" + current.id + "/join", 201, {}, joinCookie)).json();
@@ -145,4 +151,4 @@ if (current) {
   out("video_join", "no_current_booking_with_link_at_restore_time");
 }
 console.log("RESTORED_OPERATIONAL_COPY=verified");
-await prisma.$disconnect();
+await database.prisma.$disconnect();

@@ -1,4 +1,5 @@
-import { centerPrisma, centerTrialEnabled, currentCenter, inCenter, prisma, requiresCenterRuntimeRole, type Prisma, type PrismaClient } from "@fbe/database";
+import { centerPrisma, centerTrialEnabled, currentCenter, FOUNDATION_CENTER_ID, inCenter, prisma, requiresCenterRuntimeRole, type Prisma, type PrismaClient } from "@fbe/database";
+export { FOUNDATION_CENTER_ID };
 
 export const caseActions = {
   overviewRead: "CASE_OVERVIEW_READ",
@@ -42,7 +43,6 @@ export const capabilities = {
   practiceCoordinate: "practice:coordinate",
 } as const;
 
-export const FOUNDATION_CENTER_ID = "291b5cb7-32dc-48a1-8988-538059a1bccb";
 export const centerMembershipScope = (centerId = currentCenter()) => ({
   centerId, status: "ACTIVE", center: { status: "ACTIVE" },
 } satisfies Prisma.CenterMembershipWhereInput);

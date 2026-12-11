@@ -294,11 +294,13 @@ try {
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
     import assert from "node:assert/strict";
-    import { prisma } from "@fbe/database";
+    import { foundationOperationalClient, prisma } from "@fbe/database";
     import { dispatchReminders } from "./apps/worker/dist/index.js";
     try {
       const [{ workerRole }] = await prisma.$queryRaw\`SELECT current_user::text AS "workerRole"\`;
       assert.equal(workerRole, "fbe_runtime");
+      assert.equal(await prisma.person.count(), 0);
+      assert.equal(await foundationOperationalClient().person.count(), 5);
       const first = await dispatchReminders();
       assert.deepEqual(first, { attempted: 1, delivered: 1, skipped: 0 });
       assert.equal((await dispatchReminders()).attempted, 0);

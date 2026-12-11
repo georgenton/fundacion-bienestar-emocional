@@ -4,6 +4,7 @@ import { prisma } from "./client.js";
 import type { Prisma, PrismaClient } from "./generated/client.js";
 
 const scope = new AsyncLocalStorage<string>();
+export const FOUNDATION_CENTER_ID = "291b5cb7-32dc-48a1-8988-538059a1bccb";
 export const requiresCenterRuntimeRole = () => loadConfig().appEnv === "production" || centerTrialEnabled();
 
 export function centerTrialEnabled() {
@@ -22,29 +23,36 @@ export function currentCenter(): string {
 
 // Each operation outside a business transaction gets its own transaction.
 // SET LOCAL never leaks the center to another request using the same pool.
-function transaction<T>(operation: (db: Prisma.TransactionClient) => Promise<T>, options?: {
-  timeout?: number; maxWait?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
-}): Promise<T> {
-  const centerId = currentCenter();
-  return prisma.$transaction(async db => {
-    await db.$queryRaw`SELECT set_config('fbe.center_id', ${centerId}, true)`;
-    return operation(db);
-  }, options);
-}
-
 // Preserve existing Prisma delegates and interactive transaction boundaries.
 // Domain code uses this client. Identity/bootstrap and fixtures use prisma.
-export const centerPrisma: PrismaClient = new Proxy(prisma, {
-  get(_client, model: string | symbol) {
-    if (model === "$transaction") return transaction;
-    if (typeof model !== "string" || model.startsWith("$")) throw new Error("Use a center transaction for raw SQL");
-    return new Proxy({}, {
-      get(_delegate, method: string) {
-        return (...args: unknown[]) => transaction(async db => {
-          const delegate = Reflect.get(db, model);
-          return Reflect.apply(Reflect.get(delegate, method), delegate, args);
-        });
-      },
-    });
-  },
-});
+function centerClient(resolveCenter: () => string): PrismaClient {
+  function transaction<T>(operation: (db: Prisma.TransactionClient) => Promise<T>, options?: {
+    timeout?: number; maxWait?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
+  }): Promise<T> {
+    const centerId = resolveCenter();
+    return prisma.$transaction(async db => {
+      await db.$queryRaw`SELECT set_config('fbe.center_id', ${centerId}, true)`;
+      return operation(db);
+    }, options);
+  }
+  return new Proxy(prisma, {
+    get(_client, model: string | symbol) {
+      if (model === "$transaction") return transaction;
+      if (typeof model !== "string" || model.startsWith("$")) throw new Error("Use a center transaction for raw SQL");
+      return new Proxy({}, {
+        get(_delegate, method: string) {
+          return (...args: unknown[]) => transaction(async db => {
+            const delegate = Reflect.get(db, model);
+            return Reflect.apply(Reflect.get(delegate, method), delegate, args);
+          });
+        },
+      });
+    },
+  });
+}
+
+export const centerPrisma = centerClient(currentCenter);
+
+// For Foundation-only verification inside a known staging or restored API
+// container. HTTP and worker operations continue to resolve scope themselves.
+export const foundationOperationalClient = () => centerClient(() => FOUNDATION_CENTER_ID);

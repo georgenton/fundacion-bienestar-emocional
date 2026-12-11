@@ -5,7 +5,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { loadConfig } from "@fbe/config";
-import { prisma } from "@fbe/database";
+import * as database from "@fbe/database";
+const prisma = database.foundationOperationalClient?.() ?? database.prisma;
 import { getAuth, getEnrollmentAuth, closeAuthPool } from "./apps/api/dist/auth/auth.js";
 
 const config = loadConfig();
@@ -68,11 +69,11 @@ try {
   console.error("FBE_DISABLED_SIGNIN_CHECK=failed phase=" + phase + " reason=" + reason);
   process.exitCode = 1;
 } finally {
-  if (created.length) await prisma.$transaction([
-    prisma.userAccount.updateMany({ where: { id: { in: created.map(v => v.id) } }, data: { status: "DISABLED", disabledAt: new Date() } }),
-    prisma.authSession.deleteMany({ where: { userId: { in: created.map(v => v.authUserId) } } }),
-  ]);
+  if (created.length) await prisma.$transaction(async db => {
+    await db.userAccount.updateMany({ where: { id: { in: created.map(v => v.id) } }, data: { status: "DISABLED", disabledAt: new Date() } });
+    await db.authSession.deleteMany({ where: { userId: { in: created.map(v => v.authUserId) } } });
+  });
   console.log("cleanup=accounts_disabled count=" + created.length + " sessions_removed=true");
   await closeAuthPool();
-  await prisma.$disconnect();
+  await database.prisma.$disconnect();
 }
