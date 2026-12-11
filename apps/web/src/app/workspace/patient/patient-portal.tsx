@@ -27,10 +27,11 @@ const tabs = [
   ["patient-account", "Mi cuenta"],
 ] as const;
 
-export function PatientPortal({ request, accountId, name, pane, modules, select, signOut, children, center, centerSelector }: {
+export function PatientPortal({ request, accountId, name, pane, modules, select, signOut, children, center, centerSelector, paymentAttempts }: {
   request: Requester; accountId: string; name: string; pane: string; modules: [string, string][];
   select: (id: string) => void; signOut: () => void; children: ReactNode;
   center: CenterOption; centerSelector: ReactNode;
+  paymentAttempts: () => Map<string, string>;
 }) {
   const appearance = useAppearance(accountId);
   const [revision, setRevision] = useState(0);
@@ -85,7 +86,7 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
           </section>}
         </section>
         <section className="patient-section" hidden={pane !== "patient-account"} aria-label="Mi cuenta">
-          <PatientAccount value={economy.value} error={economy.error}
+          <PatientAccount value={economy.value} error={economy.error} paymentAttempts={paymentAttempts}
             appointmentId={appointment?.id} request={request} refresh={refresh} />
         </section>
         {children}

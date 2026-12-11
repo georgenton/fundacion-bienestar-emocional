@@ -23,9 +23,10 @@ type SessionScope = { accountId: string; capabilities: string[]; roleCodes: stri
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { services: [], professionals: [], timezone: "America/Guayaquil" };
 
-export function Workspace({ onSessionError, signOut, name, center, centers, switchCenter }: {
+export function Workspace({ onSessionError, signOut, name, center, centers, switchCenter, paymentAttempts }: {
   onSessionError: (code: string) => void; signOut: () => void; name: string;
   center: CenterOption; centers: readonly CenterOption[]; switchCenter: (id: string) => void;
+  paymentAttempts: () => Map<string, string>;
 }) {
   const guard = useRef<Navigate | null>(null);
   const journeyHome = useRef<(() => void) | null>(null);
@@ -135,7 +136,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
 
   const sessionHeader = <header className="workspace-title">
     <div><p className="eyebrow">{center.name}</p><h1>Personas, casos y agenda</h1></div>
-    <div className="session"><span>{name}</span><button type="button" className="secondary" onClick={signOut}>Cerrar sesión</button></div>
+    <div className="session"><span>{name}</span><button type="button" className="secondary" onClick={() => navigate(signOut)}>Cerrar sesión</button></div>
   </header>;
   if (!scope) return <>{sessionHeader}
     <section className="panel"><p role="status">{message || "Comprobando permisos…"}</p></section>
@@ -161,14 +162,14 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "cases" ? <CaseList request={request} cases={cases} /> : null}
       {pane === "agenda" && canSeeAgenda ? <Agenda key={initialCase} request={request} catalog={catalog}
         canManage={canManageAgenda} initialCase={initialCase} cases={cases} /> : null}
-      {pane === "clinical" && clinical ? <ClinicalWorkspace cases={cases} roles={scope.roleCodes} coordinator={coordinator} request={request} /> : null}
+      {pane === "clinical" && clinical ? <ClinicalWorkspace cases={cases} roles={scope.roleCodes} coordinator={coordinator} request={request} guard={guard} /> : null}
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
   </>;
 
-  if (patientOnly(scope)) return <PatientPortal request={request} accountId={scope.accountId}
+  if (patientOnly(scope)) return <PatientPortal request={request} accountId={scope.accountId} paymentAttempts={paymentAttempts}
     name={name} center={center} centerSelector={selector} pane={pane} modules={links} signOut={signOut} select={id => {
       if (id === "patient-appointment" || id === "patient-account") void selectPane(id);
       else {
@@ -190,7 +191,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     {selector}
     <nav aria-label="Módulos" className="workspace-nav">
       {links.map(([id, label]) => <button key={id} type="button" aria-current={pane === id ? "page" : undefined}
-        className={pane === id ? "" : "secondary"} onClick={() => void selectPane(id)}>{label}</button>)}
+          className={pane === id ? "" : "secondary"} onClick={() => { if (pane !== id) navigate(() => void selectPane(id)); }}>{label}</button>)}
     </nav>
     {content}
   </div></>;

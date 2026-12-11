@@ -320,6 +320,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
 $$;
 REVOKE ALL ON FUNCTION fbe_professional_occupied(uuid, timestamptz, timestamptz, uuid) FROM PUBLIC;
 
+-- The recovery archive covers all centers together. Callers hold the same
+-- transaction lock (614023008) through the insert. Never expose another
+-- center's file metadata or its total to the application role.
+CREATE FUNCTION fbe_attachment_fits(file_bytes integer) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT fbe_current_center() IS NOT NULL AND file_bytes BETWEEN 1 AND 16384
+    AND coalesce(sum(bytes), 0) + file_bytes <= 98304
+  FROM public."PrivateAttachment"
+$$;
+REVOKE ALL ON FUNCTION fbe_attachment_fits(integer) FROM PUBLIC;
+
 CREATE TABLE "GlobalIdentityEvent" (
   id bigserial PRIMARY KEY,
   "actorId" uuid NOT NULL,
@@ -336,6 +347,7 @@ BEGIN
     GRANT EXECUTE ON FUNCTION fbe_revoke_center_membership(uuid) TO fbe_runtime;
     GRANT EXECUTE ON FUNCTION fbe_expire_professional_holds(uuid) TO fbe_runtime;
     GRANT EXECUTE ON FUNCTION fbe_professional_occupied(uuid, timestamptz, timestamptz, uuid) TO fbe_runtime;
+    GRANT EXECUTE ON FUNCTION fbe_attachment_fits(integer) TO fbe_runtime;
     REVOKE ALL ON "GlobalIdentityEvent" FROM fbe_runtime;
     GRANT INSERT ON "GlobalIdentityEvent" TO fbe_runtime;
     GRANT USAGE ON SEQUENCE "GlobalIdentityEvent_id_seq" TO fbe_runtime;

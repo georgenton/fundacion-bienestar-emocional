@@ -4,6 +4,11 @@ import { useState } from "react";
 
 export const foundationName = "Fundación para el Bienestar Emocional";
 
+export function centerMark(name: string) {
+  if (name === foundationName) return "FBE";
+  return name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
+}
+
 const themes = [
   ["institucional", "Institucional"],
   ["concentracion", "Concentración"],

@@ -1,4 +1,4 @@
-import { activeAccount, activePeriod, assertCenterRuntime, centerMembershipScope, enabledCenters } from "@fbe/access-policy";
+import { activePeriod, activeRole, assertCenterRuntime, centerMembershipScope, enabledCenters } from "@fbe/access-policy";
 import { centerPrisma, currentCenter, inCenter, prisma, type Appointment, type Prisma } from "@fbe/database";
 
 const oneDay = 86_400_000;
@@ -7,9 +7,10 @@ const message = "Tiene una cita de prueba programada. Consulte su horario en el 
 function recipientScope(caseId: string, now: Date): Prisma.UserAccountWhereInput {
   const centerId = currentCenter();
   return {
-    ...activeAccount("PATIENT", now),
+    status: "ACTIVE",
     reminderPreferences: { some: { enabled: true, centerId } },
     memberships: { some: { ...centerMembershipScope(centerId),
+      roles: { some: activeRole("PATIENT", now) },
       person: { synthetic: true, archivedAt: null, participants: { some: {
         caseId, centerId, kind: "PATIENT", portalAccess: true, ...activePeriod(now),
         careCase: { synthetic: true, status: "OPEN" },

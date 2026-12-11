@@ -313,6 +313,25 @@ try {
   const observed = JSON.parse(output(execute(process.execPath, ["--input-type=module", "--eval", exercise],
     { env: { ...runtimeEnv, DATABASE_URL: workerUrl.toString() } })));
 
+  // This disposable upgraded database has finished its functional checks.
+  // The return exercises below use separate copies of the original archives.
+  phase = "verify-runtime-policy-coverage";
+  const checkRuntime = (url, expected) => output(execute(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { assertCenterRuntime } from "@fbe/access-policy";
+    import { prisma } from "@fbe/database";
+    try {
+      if (process.argv[1] === "allow") await assertCenterRuntime();
+      else await assert.rejects(assertCenterRuntime(), /role subject to row security/);
+    } finally { await prisma.$disconnect(); }
+  `, expected], { env: { ...runtimeEnv, FBE_CENTER_TRIAL: "false", DATABASE_URL: url } }));
+  sql(upgradeDatabase, `INSERT INTO "Center" (slug, name, kind, status, "trialOnly")
+    VALUES ('retirado', 'Centro de prueba retirado', 'PRIVATE_PRACTICE', 'DISABLED', false)`);
+  checkRuntime(runtimeEnv.DATABASE_URL, "deny");
+  checkRuntime(workerUrl.toString(), "allow");
+  sql(upgradeDatabase, 'DROP POLICY center_scope ON "ClinicalNote"');
+  checkRuntime(workerUrl.toString(), "deny");
+
   phase = "restore-original-schema-in-isolation";
   const restoreStarted = performance.now();
   runDocker(["exec", container, "createdb", "-U", user, returnDatabase]);
@@ -366,6 +385,7 @@ try {
     reconciledTables: before.length, legacyRows: Object.fromEntries(before.filter(item => item.rows > 0).map(item => [item.table, item.rows])),
     rowDigestsMatched: true, attachmentsVerified: manifest.length, orphanedAuthorshipRejectedAtomically: true,
     runtimeCenterPrivilegesVerified: true, runtimeAccountBridgeVerified: true,
+    disabledCenterOwnerRejected: true, missingCenterPolicyRejected: true,
     isolatedMigrations: isolated.length, returnedFromIsolation: applied.length,
     inconsistentIsolationUpgradeRejectedAtomically: true,
     twoCenterChromiumVerified: process.argv.includes("--trial"),

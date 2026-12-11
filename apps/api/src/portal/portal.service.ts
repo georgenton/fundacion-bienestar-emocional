@@ -146,11 +146,13 @@ export class PortalService {
         if (existing.linkDigest === protectedLink.linkDigest && !existing.externalClosedAt) return { id };
         conflict("VIDEO_ALREADY_REGISTERED");
       }
-      if (await db.videoMeeting.findUnique({ where: { linkDigest: protectedLink.linkDigest }, select: { appointmentId: true } })) {
-        conflict("VIDEO_LINK_ALREADY_USED");
-      }
-      await db.videoMeeting.create({ data: { appointmentId: id, appointmentVersion: appointment.version,
-        managedById: actor.accountId, provider: meetCapabilities.provider, ...protectedLink } });
+      // RLS hides other centers' meetings. Let the global unique index reject
+      // reuse atomically, with the same response regardless of ownership.
+      const inserted = await db.videoMeeting.createMany({ skipDuplicates: true, data: {
+        appointmentId: id, appointmentVersion: appointment.version, managedById: actor.accountId,
+        provider: meetCapabilities.provider, ...protectedLink,
+      } });
+      if (!inserted.count) conflict("VIDEO_LINK_ALREADY_USED");
       await audit(db, actor, "VIDEO_REGISTER", "Appointment", id);
       return { id };
     }));

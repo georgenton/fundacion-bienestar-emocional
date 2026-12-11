@@ -153,6 +153,30 @@ describe("Regresiones del portal sobre PostgreSQL", () => {
     }
   });
 
+  it("omite un aviso si caduca solo el rol de paciente mientras sigue activa la membresía", async () => {
+    const appointment = await booking(650);
+    ok(await call("patient", "portal/preferences", { enabled: true }));
+    const job = await prisma.reminderJob.findFirstOrThrow({
+      where: { appointmentId: appointment.id, accountId: patient.accountId, state: "READY" },
+    });
+    const membership = { centerId: FOUNDATION_CENTER_ID, accountId: patient.accountId };
+    const grant = await prisma.accountRole.findFirstOrThrow({
+      where: { ...membership, role: { code: "PATIENT" }, endsAt: null },
+      select: { centerId: true, accountId: true, roleId: true, startsAt: true },
+    });
+    const where = { centerId_accountId_roleId_startsAt: grant };
+    await prisma.accountRole.update({ where, data: { endsAt: new Date() } });
+    try {
+      await dispatchReminders();
+      expect(await prisma.centerMembership.findUniqueOrThrow({ where: { centerId_accountId: membership } }))
+        .toMatchObject({ status: "ACTIVE" });
+      expect(await prisma.reminderJob.findUniqueOrThrow({ where: { id: job.id }, include: { delivery: true } }))
+        .toMatchObject({ state: "SKIPPED", attemptedAt: expect.any(Date), delivery: null });
+    } finally {
+      await prisma.accountRole.update({ where, data: { endsAt: null } });
+    }
+  });
+
   it("conserva el acceso de video al registrar asistencia y mantiene las denegaciones vigentes", async () => {
     const appointment = await booking(-5);
     const path = `portal/video/${appointment.id}`;
@@ -181,6 +205,10 @@ describe("Regresiones del portal sobre PostgreSQL", () => {
 
     const absent = await booking(-5, "professional");
     const absentPath = `portal/video/${absent.id}`;
+    const duplicate = await call("professional", absentPath, { url, safetyChecked: true });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body).toEqual({ statusCode: 409, code: "VIDEO_LINK_ALREADY_USED" });
+    expect(await prisma.videoMeeting.count({ where: { appointmentId: absent.id } })).toBe(0);
     ok(await call("professional", absentPath, { url: link(), safetyChecked: true }));
     ok(await call("reception", `agenda/appointments/${absent.id}/attendance`, {
       version: absent.version, attendance: "NO_SHOW", requestId: randomUUID(),

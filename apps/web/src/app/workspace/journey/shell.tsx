@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { AppearanceChoices, foundationName, useAppearance } from "../appearance";
+import { AppearanceChoices, centerMark, foundationName, useAppearance } from "../appearance";
 import type { CenterOption } from "../center-workspace";
 
 const icons: Record<string, string> = {
@@ -31,7 +31,7 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
     <header className="journey-toolbar">
       <span className="journey-mobile-brand">{center.slug === "fundacion"
         ? <img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} />
-        : <strong className="trial-mark">{center.name}</strong>}</span>
+        : <strong className="trial-monogram" title={center.name}>{centerMark(center.name)}</strong>}</span>
       <AppearanceChoices {...appearance} className="journey-themes" />
       <div className="journey-account"><span>{name}</span><button type="button" onClick={signOut}>Cerrar sesión</button></div>
     </header>
@@ -41,7 +41,10 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
           {center.slug === "fundacion" ? <>
             <img className="journey-logo" src="/fundacion/logotipo.png" width={176} height={85} alt={foundationName} />
             <img className="journey-mark" src="/fundacion/colibri.png" width={44} height={44} alt={foundationName} />
-          </> : <strong className="trial-mark">{center.name}</strong>}
+          </> : <>
+            <strong className="journey-logo trial-mark">{center.name}</strong>
+            <strong className="journey-mark trial-monogram" title={center.name}>{centerMark(center.name)}</strong>
+          </>}
         </div>
         <nav aria-label="Módulos" className="journey-nav">
           {links.map(([id, title]) => <button key={id} type="button" title={title} aria-label={title}

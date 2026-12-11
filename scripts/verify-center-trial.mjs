@@ -72,7 +72,7 @@ function button(page, label) {
   return page.getByRole("button", { name: label, exact: true });
 }
 
-async function login(actor, firstCenter) {
+async function login(actor, firstCenter, landing = "Casos") {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
@@ -85,7 +85,7 @@ async function login(actor, firstCenter) {
     await button(page, "Verificar").click();
   }
   if (firstCenter) await button(page, firstCenter).click();
-  await button(page, "Casos").waitFor();
+  await button(page, landing).waitFor();
   return page;
 }
 
@@ -136,6 +136,8 @@ try {
   await membership(shared, patientH.id, ["PROFESSIONAL", "PATIENT"]);
   const withoutFactor = await prisma.person.create({ data: { centerId: horizon, displayName: "Personal ficticio sin MFA" } });
   await membership(actors.clinicalPatient, withoutFactor.id, ["PROFESSIONAL"]);
+  const secondPatient = await prisma.person.create({ data: { centerId: horizon, displayName: "Paciente sin citas en Horizonte" } });
+  await membership(actors.patient, secondPatient.id, ["PATIENT"]);
   for (const [actor, role] of [[reception, "RECEPTION"], [finance, "FINANCE"], [actors.operationsAdmin, "OPERATIONS_ADMIN"]]) {
     const person = await prisma.person.create({ data: { centerId: horizon, displayName: `Horizonte · ${role} ficticio` } });
     await membership(actor, person.id, [role]);
@@ -146,7 +148,7 @@ try {
     const startsAt = new Date(Date.now() - 86_400_000);
     const { id: centerId } = center;
     const service = await prisma.serviceDefinition.create({ data: {
-      centerId, name: `Consulta de ensayo · ${center.slug}`, durationMinutes: 40, marginMinutes: 10, modalities: ["IN_PERSON"],
+      centerId, name: `Consulta de ensayo · ${center.slug}`, durationMinutes: 40, marginMinutes: 10, modalities: ["ONLINE"],
     } });
     const tariff = await prisma.serviceTariff.create({ data: { serviceId: service.id, startsAt, currency: "USD", amountMinor: 2000 } });
     await prisma.serviceProfessional.create({ data: { serviceId: service.id, professionalId: shared.accountId } });
@@ -154,7 +156,7 @@ try {
       centerId, professionalId: shared.accountId, weekday: index + 1, opensMinute: 480, closesMinute: 1080,
     })) });
     const care = await prisma.careCase.create({ data: {
-      centerId, referenceCode: "SYN-CENTER-CASE", serviceId: service.id, modality: "IN_PERSON",
+      centerId, referenceCode: "SYN-CENTER-CASE", serviceId: service.id, modality: "ONLINE",
     } });
     await prisma.caseParticipant.create({ data: { centerId, personId: person.id, caseId: care.id, kind: "PATIENT", portalAccess: true, startsAt } });
     await prisma.caseAssignment.createMany({ data: [
@@ -201,6 +203,13 @@ try {
   assert.equal(signIn.status(), 200);
   assert.equal((await call(unenrolled, horizon, "me", undefined, 403)).code, "MFA_ENROLLMENT_REQUIRED");
   assert.deepEqual((await call(unenrolled, foundation, "me")).roleCodes, ["PATIENT"]);
+  await unenrolled.goto(web);
+  await button(unenrolled, h.name).click();
+  await unenrolled.getByRole("alert").filter({ hasText: /segundo factor/i }).waitFor();
+  assert.equal(await button(unenrolled, "Mi jornada").count(), 0);
+  await button(unenrolled, f.name).click();
+  await button(unenrolled, "Mi cita").waitFor();
+  assert.equal((await call(unenrolled, horizon, "me", undefined, 403)).code, "MFA_ENROLLMENT_REQUIRED");
   await call(clinician, foundation, "portal/preferences", undefined, 404);
   assert.equal((await call(clinician, horizon, "portal/preferences")).enabled, false);
 
@@ -246,6 +255,14 @@ try {
     { version: b.booking.version, party: "PATIENT", reason: "Ensayo sintético", requestId: randomUUID() }, 404);
   await assert.rejects(prisma.appointment.update({ where: { id: a.booking.id }, data: { serviceId: b.service.id } }), /CENTER_RELATION_INVALID|check constraint/i);
 
+  phase = "one synthetic meeting per booking across centers";
+  const letters = length => Array.from(randomBytes(length), byte => String.fromCharCode(97 + byte % 26)).join("");
+  const meeting = { url: `https://meet.google.com/${letters(3)}-${letters(4)}-${letters(3)}`, safetyChecked: true };
+  await call(clinician, foundation, `portal/video/${a.booking.id}`, meeting);
+  const duplicate = await call(clinician, horizon, `portal/video/${b.booking.id}`, meeting, 409);
+  assert.deepEqual(duplicate, { statusCode: 409, code: "VIDEO_LINK_ALREADY_USED" });
+  assert.equal(await prisma.videoMeeting.count({ where: { appointmentId: b.booking.id } }), 0);
+
   phase = "financial and privacy boundaries";
   const paymentKey = randomUUID();
   for (const site of sites) {
@@ -280,6 +297,61 @@ try {
   await assert.rejects(prisma.paymentApplication.create({ data: {
     receiptId: a.receipt.id, obligationId: b.obligation.id, actorId: finance.accountId, amountMinor: 100,
   } }), /CENTER_RELATION_INVALID|check constraint/i);
+
+  phase = "shared synthetic archive budget";
+  const storedBytes = async () => (await prisma.privateAttachment.aggregate({ _sum: { bytes: true } }))._sum.bytes;
+  const filePayload = bytes => ({ name: "cupo.txt", title: "Prueba de cupo", mediaType: "text/plain",
+    data: Buffer.alloc(bytes, 65).toString("base64") });
+  const clinicalPath = `clinical/cases/${a.care.id}/files`;
+  const evidencePath = `economy/receipts/${b.donation.id}/evidence`;
+  const evidencePayload = bytes => ({ ...filePayload(bytes), requestId: randomUUID() });
+  for (let i = 0, remaining = 98304 - await storedBytes(); remaining > 0; i++) {
+    const size = Math.min(remaining, 16384);
+    if (i % 2) await call(accounting, horizon, evidencePath, evidencePayload(size));
+    else await call(clinician, foundation, clinicalPath, filePayload(size));
+    remaining -= size;
+  }
+  assert.equal(await storedBytes(), 98304);
+  assert.equal((await call(clinician, foundation, clinicalPath, filePayload(1), 409)).code, "SYNTHETIC_ATTACHMENT_BUDGET");
+  assert.equal((await call(accounting, horizon, evidencePath, evidencePayload(1), 409)).code, "SYNTHETIC_ATTACHMENT_BUDGET");
+  assert.equal(await storedBytes(), 98304);
+
+  phase = "payment retry after switching centers";
+  const patient = await login(actors.patient, f.name, "Mi cita");
+  const commands = [];
+  let firstReceipt;
+  const commandUrl = api + "/api/economy/commands";
+  await patient.route(commandUrl, async route => {
+    commands.push(route.request().postDataJSON());
+    if (commands.length > 1) return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    firstReceipt = await response.json();
+    await route.abort("failed");
+  });
+  async function enterPayment() {
+    await button(patient, "Mi cuenta").click();
+    await button(patient, "Declarar un pago").click();
+    const amount = patient.locator("#patient-dollars");
+    assert.equal(await amount.inputValue(), "");
+    await amount.fill("1,00");
+  }
+  await enterPayment();
+  await button(patient, "Enviar para revisión").click();
+  await patient.getByRole("alert").filter({ hasText: /no fue posible conectar/i }).waitFor();
+  await select(patient, horizon);
+  await button(patient, "Mi cuenta").click();
+  await patient.getByText("Aún no hay un saldo registrado.", { exact: true }).waitFor();
+  assert.equal(await patient.locator("#patient-dollars").count(), 0);
+  await select(patient, foundation);
+  await enterPayment();
+  const recovered = patient.waitForResponse(response => response.url() === commandUrl && response.request().method() === "POST");
+  await button(patient, "Enviar para revisión").click();
+  assert.deepEqual(await (await recovered).json(), firstReceipt);
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  assert.equal(commands[0].obligationId, a.obligation.id);
+  assert.equal(await prisma.moneyReceipt.count({ where: { obligationId: a.obligation.id, declaredById: actors.patient.accountId } }), 1);
 
   phase = "workspace drafts, late responses and two tabs";
   const otherTab = await clinician.context().newPage();
@@ -326,11 +398,55 @@ try {
   await openNote(clinician);
   assert.equal(await note(clinician).inputValue(), draft);
   assert.equal(await note(otherTab).inputValue(), secondText);
+  assert.equal(await clinician.locator(".journey-avatar").textContent(), "FBE");
+  assert.equal(await otherTab.locator(".journey-avatar").textContent(), "CH");
+  await otherTab.setViewportSize({ width: 390, height: 844 });
+  const mobileBrand = otherTab.locator(".journey-mobile-brand");
+  assert.equal(await mobileBrand.innerText(), "CH");
+  assert(await mobileBrand.evaluate(element => element.scrollWidth <= element.clientWidth));
+  await otherTab.setViewportSize({ width: 1440, height: 900 });
   if (evidence) {
     await mkdir(evidence, { recursive: true, mode: 0o700 });
     await clinician.screenshot({ path: resolve(evidence, "fundacion-borrador.png"), fullPage: true });
     await otherTab.screenshot({ path: resolve(evidence, "horizonte-borrador.png"), fullPage: true });
   }
+
+  phase = "record editor navigation with a dirty draft";
+  const existing = clinician.getByRole("textbox", { name: "Contenido del borrador", exact: true });
+  async function openRecord() {
+    await button(clinician, "Expediente").click();
+    await clinician.getByLabel("Caso del expediente").selectOption(a.care.id);
+    await existing.waitFor();
+  }
+  await openRecord();
+  assert.equal(await existing.inputValue(), draft);
+  const revised = "Actualización ficticia desde el expediente de Fundación.";
+  await existing.fill(revised);
+  await select(clinician, horizon);
+  await button(clinician, "Seguir escribiendo").click();
+  assert.equal(await existing.inputValue(), revised);
+  const editRoute = /\/api\/clinical\/cases\/[^/]+\/notes\/[^/]+$/;
+  await clinician.route(editRoute, rejectSave);
+  await select(clinician, horizon);
+  await button(clinician, "Guardar y salir").click();
+  await clinician.getByRole("dialog").getByRole("alert").filter({ hasText: /no fue posible conectar/i }).waitFor();
+  assert.equal(await existing.inputValue(), revised);
+  assert.equal(await clinician.getByLabel("Centro de trabajo", { exact: true }).inputValue(), foundation);
+  await clinician.unroute(editRoute, rejectSave);
+  await button(clinician, "Guardar y salir").click();
+  await journey(clinician);
+  assert.equal(await clinician.getByLabel("Centro de trabajo", { exact: true }).inputValue(), horizon);
+  await select(clinician, foundation);
+  await openRecord();
+  assert.equal(await existing.inputValue(), revised);
+  await existing.fill("Descartar esta edición.");
+  await select(clinician, horizon);
+  await button(clinician, "Descartar cambios").click();
+  await journey(clinician);
+  await select(clinician, foundation);
+  await openRecord();
+  assert.equal(await existing.inputValue(), revised);
+  assert.equal(await note(otherTab).inputValue(), secondText);
 
   phase = "membership revocation and queued worker";
   await call(clinician, horizon, "portal/preferences", { enabled: true });

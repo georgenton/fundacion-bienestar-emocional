@@ -3,6 +3,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ApiError, clockLabel, dateLabel, explain, modalities, timezone } from "../../../lib/operations";
 import type { Requester } from "../common";
+import { centerMark } from "../appearance";
 import { Loading, onForm, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
@@ -181,7 +182,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     <header className="journey-attention-header">
       <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small></div>
       <div className="journey-attention-sub">
-        <span className="journey-avatar" aria-hidden="true">FBE</span>
+        <span className="journey-avatar" aria-hidden="true">{centerMark(centerName)}</span>
         <div><h1>{appointment.patientName ?? appointment.caseCode}</h1>
           <p className="journey-muted">{consultationDay.format(new Date(appointment.startsAt))} ·{" "}
             <span className="journey-clock">{clockLabel(appointment.startsAt)} – {clockLabel(appointment.endsAt)}</span>
@@ -285,7 +286,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   </section>;
 }
 
-function Decision({ children, title, onCancel, busy }: {
+export function Decision({ children, title, onCancel, busy }: {
   children: React.ReactNode; title: string; onCancel: () => void; busy: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);

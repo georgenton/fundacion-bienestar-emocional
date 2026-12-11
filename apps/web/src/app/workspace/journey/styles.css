@@ -110,6 +110,7 @@ main:has(> .journey-shell) > .environment { margin: 0; padding: 7px 16px; font-s
 .journey-account { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; font-size: 14px; }
 .journey-account button { border: 1px solid #879694; }
 .journey-mobile-brand { display: none; }
+.trial-monogram { color: #583994; font-size: 15px; }
 .journey-layout { display: grid; grid-template-columns: var(--j-sidebar-width) minmax(0, 1fr); min-height: calc(100dvh - 91px); }
 .journey-sidebar { background: var(--j-sidebar); border-right: 1px solid var(--j-line); padding: 20px 16px; }
 .journey-brand { min-height: 85px; display: flex; align-items: center; margin-bottom: 20px; padding-inline: 4px; }

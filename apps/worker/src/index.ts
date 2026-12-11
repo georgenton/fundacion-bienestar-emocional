@@ -12,11 +12,11 @@ export class CaseDeliveryWorker {
   private readonly policy = new CaseAccessPolicy(centerPrisma);
 
   async execute(job: CaseDeliveryJob, at = new Date()): Promise<CaseDeliveryResult> {
-    await assertCenterRuntime();
     const centerId = job.centerId ?? FOUNDATION_CENTER_ID;
     if (!await prisma.center.findFirst({ where: { ...enabledCenters(), id: centerId }, select: { id: true } })) {
       return { delivered: false, reasonCode: "CENTER_NOT_AVAILABLE" };
     }
+    await assertCenterRuntime();
     const account = await prisma.userAccount.findUnique({ where: { id: job.accountId },
       select: { id: true, authUserId: true, status: true } });
     if (!account || account.status !== "ACTIVE") {

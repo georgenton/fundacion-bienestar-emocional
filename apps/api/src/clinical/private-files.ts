@@ -2,11 +2,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdir, open, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { ServiceUnavailableException } from "@nestjs/common";
+import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
+import type { Prisma } from "@fbe/database";
 import { invalid, text } from "../operations/input.js";
 
 export const maxFileBytes = 16_384;
-export const maxStoredBytes = 98_304;
+
+// Both upload paths hold the attachment lock for the rest of the transaction.
+export async function requireAttachmentCapacity(db: Prisma.TransactionClient, bytes: number) {
+  const [check] = await db.$queryRaw<{ fits: boolean }[]>`SELECT fbe_attachment_fits(${bytes}::integer) AS fits`;
+  if (!check?.fits) throw new ConflictException({ code: "SYNTHETIC_ATTACHMENT_BUDGET" });
+}
 
 export function sha256(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");

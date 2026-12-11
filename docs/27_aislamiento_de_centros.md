@@ -22,7 +22,17 @@ La barrera del ensayo exige un centro marcado para pruebas por el propietario de
 | Archivos y video | Objeto privado tras resolver el registro autorizado. Video ligado a cita. | Los dos centros suben y descargan bytes distintos. Los recorridos previos interceptan el video. | IDs de documentos ajenos devuelven denegación. | Proveedor real y decisión de antelación. |
 | Economía | RLS antes de agregación, claves y referencias por centro, enlaces comprobados en base | Misma referencia y clave en dos centros con movimientos distintos, aplicación y saldos netos. | PostgreSQL rechaza una aplicación entre centros. Los listados no devuelven obligaciones o recibos ajenos. | Mantener intactos los controles de aprobación al incorporar altas de centros. |
 | Procesos y auditoría | Membresía y elegibilidad revalidadas en el worker. Eventos de centro y de identidad separados. | El respaldo de ensayo conserva los eventos y el worker entrega una vez en la base migrada. | Al revocar Horizonte, el trabajo en cola se omite y Fundación sigue disponible. La desactivación global bloquea ambos. | Integración de herramientas de operación técnica con permisos acotados. |
-| Interfaz | Estado montado por sesión y centro. Solicitudes con ámbito fijo y cancelación al salir. | Dos pestañas, borradores independientes y recuperación del texto al volver. | Guardado fallido conserva el texto y el centro. La denegación de membresía retira el espacio. | Revisión visual independiente de las capturas de CI. |
+| Interfaz | Estado montado por sesión y centro. Solicitudes con ámbito fijo y cancelación al salir. | Dos pestañas, borradores independientes y recuperación del texto al volver. | Guardado fallido conserva el texto y el centro. La denegación de membresía retira el espacio. | Validar la experiencia con los profesionales de la institución. |
+
+## Comprobaciones añadidas en la auditoría de la PR #43
+
+- La API del ensayo escucha en la interfaz local. Un segundo centro, incluso deshabilitado, exige un rol sujeto al aislamiento por filas (RLS). El arranque comprueba las políticas esperadas de las 38 tablas de dominio y de membresías. Los recorridos de dos centros verifican el comportamiento de las reglas con registros reales de prueba.
+- El worker omite el recordatorio si caduca el rol de paciente aunque la membresía siga activa. El índice único de video mantiene una sala por cita. El rechazo de un enlace ya registrado devuelve el mismo conflicto en ambos centros. El ensayo usa enlaces ficticios y nunca visita al proveedor.
+- El archivo de recuperación tiene un límite conjunto de 96 KiB de adjuntos sintéticos. Documentos y comprobantes se escriben bajo el mismo bloqueo. Una función de PostgreSQL comunica únicamente si cabe el archivo. El ensayo llena el cupo entre dos centros y prueba el rechazo de un byte adicional por ambas vías.
+- «Expediente» pide resolver la edición pendiente antes de cambiar de centro, caso o sección. Un fallo de guardado conserva el texto. Varias ediciones simultáneas se resuelven por separado. Si un perfil requiere inscribir MFA, el usuario puede elegir otra membresía habilitada sin adquirir acceso al perfil protegido.
+- Si se pierde la respuesta al declarar un pago, al volver al centro y repetir los mismos datos en la misma sesión de la pestaña se reutiliza la clave de solicitud. La huella y la clave se mantienen en memoria. Recargar la página o cerrar la sesión termina esa protección del cliente.
+
+La migración 8 se revisó durante el desarrollo de la PR antes de su integración. Los ensayos desechables que usaron la versión inicial de esa migración deben recrearse desde una base limpia o desde la copia anterior a la 8. La migración 7 conserva su SQL original.
 
 ## Ensayo y retorno
 

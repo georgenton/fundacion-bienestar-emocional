@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, explain } from "../../lib/operations";
 import { Workspace } from "./workspace";
 
@@ -14,6 +14,9 @@ export function CenterWorkspace({ onSessionError, signOut, name }: {
   const [revoked, setRevoked] = useState(false);
   const [failure, setFailure] = useState("");
   const [revision, setRevision] = useState(0);
+  // This component is keyed by session. Keep only unresolved payment retries
+  // in memory across center switches, never the patient's form or receipts.
+  const retries = useRef(new Map<string, Map<string, string>>());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -39,11 +42,20 @@ export function CenterWorkspace({ onSessionError, signOut, name }: {
   }
   if (center && !revoked) {
     return <Workspace key={center.id} center={center} centers={centers ?? []} switchCenter={select}
+      paymentAttempts={() => {
+        const attempts = retries.current.get(center.id) ?? new Map<string, string>();
+        retries.current.set(center.id, attempts);
+        return attempts;
+      }}
       onSessionError={code => {
         if (code === "CENTER_MEMBERSHIP_REQUIRED" || code === "CENTER_NOT_AVAILABLE") {
+          retries.current.delete(center.id);
           setRevoked(true);
           setCenters(undefined);
           setRevision(value => value + 1);
+        } else if (code === "MFA_ENROLLMENT_REQUIRED" && centers && centers.length > 1) {
+          setSelected(undefined);
+          setFailure(`Para entrar en ${center.name}, inscriba el segundo factor. Puede elegir otro centro.`);
         } else onSessionError(code);
       }} signOut={signOut} name={name} />;
   }

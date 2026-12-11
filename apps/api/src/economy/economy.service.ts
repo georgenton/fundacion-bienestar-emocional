@@ -5,7 +5,7 @@ import { centerPrisma as prisma, currentCenter, type Prisma } from "@fbe/databas
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
 import { audited, audit, conflict, unavailable } from "../clinical/clinical-access.js";
-import { decodeTextFile, discardPrivate, maxStoredBytes, readPrivate, sha256, storePrivate } from "../clinical/private-files.js";
+import { decodeTextFile, discardPrivate, readPrivate, requireAttachmentCapacity, sha256, storePrivate } from "../clinical/private-files.js";
 import { choice, integer, invalid, object, text, uuid, type Input } from "../operations/input.js";
 import { balance, bookingRoot, currentBooking, funds, maxMinor, scaledMinor, usd } from "./ledger.js";
 
@@ -321,8 +321,7 @@ export class EconomyService {
             return { id: prior.outcome };
           }
           if (receipt.verifiedAt) conflict("FINANCIAL_STATE_CHANGED");
-          const total = await db.privateAttachment.aggregate({ _sum: { bytes: true } });
-          if ((total._sum.bytes ?? 0) + document.length > maxStoredBytes) conflict("SYNTHETIC_ATTACHMENT_BUDGET");
+          await requireAttachmentCapacity(db, document.length);
           attempted = true;
           await storePrivate(storageKey, document);
           const file = await db.privateAttachment.create({ data: {

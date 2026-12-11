@@ -55,10 +55,27 @@ export function enabledCenters(): Prisma.CenterWhereInput {
 }
 
 export async function assertCenterRuntime() {
-  if (!requiresCenterRuntimeRole() && !await prisma.center.count({ where: { trialOnly: true } })) return;
+  // A disabled center can still own records. Only a Foundation-only local
+  // database may use the owner connection for development and fixtures.
+  if (!requiresCenterRuntimeRole() && !await prisma.center.count({ where: { id: { not: FOUNDATION_CENTER_ID } } })) return;
   const [result] = await prisma.$queryRaw<{ isolated: boolean }[]>`
-    SELECT count(*) > 30 AND bool_and(row_security_active(polrelid)) AS isolated
-    FROM pg_policy WHERE polname = 'center_scope'
+    WITH expected AS (
+      SELECT unnest(ARRAY[
+        'Person', 'CareCase', 'ServiceDefinition', 'ConsentTemplate', 'Practice', 'AccountInvitation',
+        'AuditEvent', 'MoneyReceipt', 'Settlement', 'FinanceCommand', 'AgendaRequest', 'ProfessionalHours',
+        'ProfessionalAbsence', 'ReminderPreference', 'CaseParticipant', 'AccountRole', 'ServiceProfessional',
+        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote',
+        'NoteReview', 'ClinicalAddendum', 'PracticeChange', 'PracticeActivity', 'AttachmentShare',
+        'InformationRequest', 'Obligation', 'PaymentApplication', 'SolidarityAward', 'PaymentRefund',
+        'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment'
+      ]) AS relation, ARRAY['center_scope:*'] AS policies
+      UNION ALL SELECT 'CenterMembership', ARRAY['membership_provision:a', 'membership_resolution:r']
+    )
+    SELECT bool_and(t.oid IS NOT NULL AND row_security_active(t.oid) AND e.policies = ARRAY(
+      SELECT p.polname::text || ':' || p.polcmd::text FROM pg_policy p
+      WHERE p.polrelid = t.oid ORDER BY p.polname
+    )) AS isolated
+    FROM expected e LEFT JOIN pg_class t ON t.relnamespace = 'public'::regnamespace AND t.relname = e.relation
   `;
   if (!result?.isolated) throw new Error("This environment requires a non-owner PostgreSQL role subject to row security");
 }

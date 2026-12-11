@@ -65,7 +65,8 @@ export async function createApp() {
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
   const app = await createApp();
-  await app.listen(config.apiPort, "0.0.0.0");
+  const loopback = new URL(config.authUrl).hostname === "[::1]" ? "::1" : "127.0.0.1";
+  await app.listen(config.apiPort, centerTrialEnabled() ? loopback : "0.0.0.0");
 }
 
 if (process.env.NODE_ENV !== "test") {
