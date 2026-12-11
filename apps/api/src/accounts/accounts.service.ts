@@ -1,27 +1,30 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { prisma } from "@fbe/database";
+import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { centerPrisma } from "@fbe/database";
 import type { AuthenticatedActor } from "../auth/authenticated-request.js";
 import { capabilities } from "../access/access.types.js";
+import { AccessPolicyService } from "../access/access-policy.service.js";
 
 @Injectable()
 export class AccountsService {
+  constructor(private readonly policy: AccessPolicyService) {}
+
   async disable(actor: AuthenticatedActor, accountId: string): Promise<{ disabled: true }> {
-    if (!actor.capabilities.includes(capabilities.accountDisable)) {
-      throw new ForbiddenException({ code: "CAPABILITY_REQUIRED" });
-    }
-
-    const target = await prisma.userAccount.findUnique({ where: { id: accountId } });
-    if (!target) {
-      throw new NotFoundException({ code: "ACCOUNT_NOT_FOUND" });
-    }
-
-    await prisma.$transaction([
-      prisma.userAccount.update({
+    return centerPrisma.$transaction(async db => {
+      await this.policy.requireCurrentCapability(db, actor, capabilities.accountDisable, new Date());
+      const target = await db.userAccount.findFirst({ where: {
+        id: accountId, memberships: { some: { centerId: actor.centerId } },
+      }, select: { id: true, authUserId: true } });
+      if (!target) throw new NotFoundException({ code: "ACCOUNT_NOT_FOUND" });
+      await db.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${target.id}::uuid FOR UPDATE`;
+      if (await db.centerMembership.count({ where: { accountId, NOT: { centerId: actor.centerId } } })) {
+        throw new ConflictException({ code: "USE_CENTER_REVOCATION" });
+      }
+      await db.userAccount.update({
         where: { id: target.id },
         data: { status: "DISABLED", disabledAt: new Date() },
-      }),
-      prisma.authSession.deleteMany({ where: { userId: target.authUserId } }),
-      prisma.auditEvent.create({
+      });
+      await db.authSession.deleteMany({ where: { userId: target.authUserId } });
+      await db.auditEvent.create({
         data: {
           actorAccountId: actor.accountId,
           action: "ACCOUNT_DISABLE",
@@ -31,8 +34,21 @@ export class AccountsService {
           decision: "ALLOWED",
           reasonCode: "EXPLICIT_ADMINISTRATIVE_ACTION",
         },
-      }),
-    ]);
-    return { disabled: true };
+      });
+      await db.globalIdentityEvent.createMany({ data: { actorId: actor.accountId, targetId: accountId, action: "ACCOUNT_DISABLE" } });
+      return { disabled: true };
+    });
+  }
+
+  revoke(actor: AuthenticatedActor, accountId: string) {
+    return centerPrisma.$transaction(async db => {
+      await this.policy.requireCurrentCapability(db, actor, capabilities.accountDisable, new Date());
+      const [result] = await db.$queryRaw<{ revoked: boolean }[]>`
+        SELECT fbe_revoke_center_membership(${accountId}::uuid) AS revoked
+      `;
+      if (!result?.revoked) throw new NotFoundException({ code: "ACCOUNT_NOT_FOUND" });
+      await this.policy.recordOperation(db, actor, capabilities.accountDisable, "MEMBERSHIP_REVOKE", "CenterMembership", accountId);
+      return { revoked: true };
+    });
   }
 }

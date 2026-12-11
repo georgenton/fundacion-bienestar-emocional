@@ -16,4 +16,9 @@ export class AccountsController {
   ) {
     return this.accounts.disable(request.actor, id);
   }
+
+  @Post(":id/revoke-membership")
+  revoke(@Req() request: AuthenticatedRequest, @Param("id", new ParseUUIDPipe({ version: "4" })) id: string) {
+    return this.accounts.revoke(request.actor, id);
+  }
 }

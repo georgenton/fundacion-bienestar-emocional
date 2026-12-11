@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { AppearanceChoices, foundationName, useAppearance } from "../appearance";
+import type { CenterOption } from "../center-workspace";
 
 const icons: Record<string, string> = {
   journey: "M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 12 2 2 4-4",
@@ -19,23 +20,28 @@ function Icon({ name }: { name: string }) {
     strokeLinecap="round" strokeLinejoin="round"><path d={icons[name] ?? icons.clinical} /></svg>;
 }
 
-export function JourneyShell({ links, pane, select, signOut, name, accountId, children }: {
+export function JourneyShell({ links, pane, select, signOut, name, accountId, children, center, centerSelector }: {
   links: readonly (readonly [string, string])[]; pane: string; select: (pane: string) => void;
   signOut: () => void; name: string; accountId: string; children: ReactNode;
+  center: CenterOption; centerSelector: ReactNode;
 }) {
   const appearance = useAppearance(accountId);
 
   return <div className="journey-shell" data-theme={appearance.theme}>
     <header className="journey-toolbar">
-      <span className="journey-mobile-brand"><img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} /></span>
+      <span className="journey-mobile-brand">{center.slug === "fundacion"
+        ? <img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} />
+        : <strong className="trial-mark">{center.name}</strong>}</span>
       <AppearanceChoices {...appearance} className="journey-themes" />
       <div className="journey-account"><span>{name}</span><button type="button" onClick={signOut}>Cerrar sesión</button></div>
     </header>
     <div className="journey-layout">
       <aside className="journey-sidebar">
         <div className="journey-brand">
-          <img className="journey-logo" src="/fundacion/logotipo.png" width={176} height={85} alt={foundationName} />
-          <img className="journey-mark" src="/fundacion/colibri.png" width={44} height={44} alt={foundationName} />
+          {center.slug === "fundacion" ? <>
+            <img className="journey-logo" src="/fundacion/logotipo.png" width={176} height={85} alt={foundationName} />
+            <img className="journey-mark" src="/fundacion/colibri.png" width={44} height={44} alt={foundationName} />
+          </> : <strong className="trial-mark">{center.name}</strong>}
         </div>
         <nav aria-label="Módulos" className="journey-nav">
           {links.map(([id, title]) => <button key={id} type="button" title={title} aria-label={title}
@@ -44,7 +50,7 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
           </button>)}
         </nav>
       </aside>
-      <div className="journey-content">{children}</div>
+      <div className="journey-content">{centerSelector}{children}</div>
     </div>
   </div>;
 }

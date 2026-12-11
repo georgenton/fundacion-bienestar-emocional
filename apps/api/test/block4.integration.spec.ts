@@ -271,7 +271,7 @@ describe("Finanzas y portal sintéticos con PostgreSQL", () => {
 
     const day = new Date(shifted(150).getTime() - 300 * minute);
     await prisma.professionalHours.upsert({
-      where: { professionalId_weekday: { professionalId: first.professionalId, weekday: day.getUTCDay() || 7 } },
+      where: { centerId_professionalId_weekday: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", professionalId: first.professionalId, weekday: day.getUTCDay() || 7 } },
       create: { professionalId: first.professionalId, weekday: day.getUTCDay() || 7, opensMinute: 0, closesMinute: 1440 },
       update: { opensMinute: 0, closesMinute: 1440 },
     });

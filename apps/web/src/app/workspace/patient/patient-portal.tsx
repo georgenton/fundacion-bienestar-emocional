@@ -2,7 +2,8 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import { clockLabel, dateLabel, timezone, type Modality } from "../../../lib/operations";
-import { AppearanceChoices, foundationName, useAppearance } from "../appearance";
+import { AppearanceChoices, useAppearance } from "../appearance";
+import type { CenterOption } from "../center-workspace";
 import { useResource } from "../clinical/shared";
 import type { Requester } from "../common";
 import type { Obligation } from "../economy";
@@ -26,9 +27,10 @@ const tabs = [
   ["patient-account", "Mi cuenta"],
 ] as const;
 
-export function PatientPortal({ request, accountId, name, pane, modules, select, signOut, children }: {
+export function PatientPortal({ request, accountId, name, pane, modules, select, signOut, children, center, centerSelector }: {
   request: Requester; accountId: string; name: string; pane: string; modules: [string, string][];
   select: (id: string) => void; signOut: () => void; children: ReactNode;
+  center: CenterOption; centerSelector: ReactNode;
 }) {
   const appearance = useAppearance(accountId);
   const [revision, setRevision] = useState(0);
@@ -50,14 +52,15 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
     <div className="patient-frame">
       <header className="patient-header">
         <div className="patient-brand">
-          <img src="/fundacion/colibri.png" alt="" width={40} height={40} />
-          <p>{foundationName}</p>
+          {center.slug === "fundacion" && <img src="/fundacion/colibri.png" alt="" width={40} height={40} />}
+          <p className={center.slug === "fundacion" ? undefined : "trial-mark"}>{center.name}</p>
           <span className="patient-avatar" aria-hidden="true">{initials(name)}</span>
         </div>
         <div className="patient-session"><strong>{name}</strong>
           <button type="button" className="patient-button quiet" onClick={signOut}>Cerrar sesión</button>
         </div>
         <AppearanceChoices {...appearance} className="patient-appearance" />
+        {centerSelector}
       </header>
       <div className="patient-body">
         <h1 className="patient-visually-hidden">Portal del paciente</h1>

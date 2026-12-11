@@ -2,7 +2,7 @@
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
-import { Workspace } from "./workspace/workspace";
+import { CenterWorkspace } from "./workspace/center-workspace";
 
 export default function Home() {
   const { data: session, isPending } = authClient.useSession();
@@ -137,7 +137,7 @@ export default function Home() {
           }}>Volver a comprobar el acceso</button>}
         </section>
       ) : null}
-      {workspaceActive && session ? <Workspace key={sessionKey} onSessionError={onSessionError}
+      {workspaceActive && session ? <CenterWorkspace key={sessionKey} onSessionError={onSessionError}
         signOut={() => void signOut()} name={session.user.name} /> : null}
     </main>
   );

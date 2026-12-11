@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from "@nestjs/common";
 import { clinicalAssignment, type ActorContext, type CaseAction } from "@fbe/access-policy";
-import { prisma, type Prisma } from "@fbe/database";
+import { centerPrisma as prisma, type Prisma } from "@fbe/database";
 
 // Serialize the workflow and file publication across instances. The existing
 // agenda lock is also taken for operations that start from a booking.

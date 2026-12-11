@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { activeAccount, activePeriod, appointmentScope, caseActions, portalPatient, type ActorContext } from "@fbe/access-policy";
+import { activeAccount, activePeriod, appointmentScope, caseActions, localName, localPerson, portalPatient, type ActorContext } from "@fbe/access-policy";
 import { type Appointment, type Prisma } from "@fbe/database";
 import { enqueueReminder } from "@fbe/worker";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
@@ -29,7 +29,7 @@ export class PortalService {
         orderBy: [{ startsAt: "asc" }, { id: "asc" }],
         select: {
           id: true, startsAt: true, endsAt: true, durationMinutes: true, serviceName: true, modality: true,
-          previousId: true, version: true, professional: { select: { person: { select: { displayName: true } } } },
+          previousId: true, version: true, professional: { select: localPerson(actor.centerId) },
         },
       });
       const changes = await db.appointment.findMany({
@@ -40,7 +40,7 @@ export class PortalService {
         orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 5,
       });
       await audit(db, actor, "PORTAL_APPOINTMENT_READ", "Appointment", appointment?.id ?? actor.accountId);
-      return { appointment, changes };
+      return { appointment: appointment && { ...appointment, professional: { person: localName(appointment.professional) } }, changes };
     }));
   }
 
@@ -48,8 +48,9 @@ export class PortalService {
     const enabled = body === undefined ? undefined : flag(object(body).enabled);
     return agendaTransaction(async (db, now) => {
       await this.patientAccount(db, actor, now);
+      const where = { centerId_accountId: { centerId: actor.centerId, accountId: actor.accountId } };
       if (enabled !== undefined) {
-        await db.reminderPreference.upsert({ where: { accountId: actor.accountId },
+        await db.reminderPreference.upsert({ where,
           create: { accountId: actor.accountId, enabled, updatedAt: now }, update: { enabled, updatedAt: now } });
         if (enabled) {
           const upcoming = await db.appointment.findMany({
@@ -62,7 +63,7 @@ export class PortalService {
         }
         await audit(db, actor, "SYNTHETIC_REMINDER_CHANNEL_PREFERENCE", "UserAccount", actor.accountId);
       }
-      return { enabled: (await db.reminderPreference.findUnique({ where: { accountId: actor.accountId } }))?.enabled ?? false,
+      return { enabled: (await db.reminderPreference.findUnique({ where }))?.enabled ?? false,
         channel: "PRIVATE_TEST_INBOX" };
     });
   }

@@ -195,7 +195,7 @@ describe("PostgreSQL identity and access demonstration", () => {
   it("requires a current assignment for a professional and revokes it mid-session", async () => {
     const actor = fixtures.actors.professional!;
     const cookie = await authenticatedCookie(actor);
-    const worker = new CaseDeliveryWorker(prisma);
+    const worker = new CaseDeliveryWorker();
     const queuedJob = { accountId: actor.accountId, caseId: fixtures.cases.caseA };
     expect(
       (await request(app.getHttpServer()).get(`/api/cases/${fixtures.cases.caseA}/clinical`).set("Cookie", cookie)).status,

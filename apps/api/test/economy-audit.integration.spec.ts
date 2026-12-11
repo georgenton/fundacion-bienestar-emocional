@@ -100,7 +100,7 @@ describe("Auditoría de acceso al libro económico", () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ resourceType: "FinanceCommand", decision: "DENIED", context: null });
     expect(await prisma.financeCommand.findUnique({
-      where: { actorId_key: { actorId: fixtures.reception!.accountId, key: requestId } },
+      where: { centerId_actorId_key: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", actorId: fixtures.reception!.accountId, key: requestId } },
     })).toBeNull();
   });
 
@@ -126,7 +126,7 @@ describe("Auditoría de acceso al libro económico", () => {
     expect(serialized).not.toContain('"amountMinor"');
     expect(await prisma.moneyReceipt.count({ where: { reference } })).toBe(0);
     expect(await prisma.financeCommand.findUnique({
-      where: { actorId_key: { actorId: fixtures.clinicalPatient!.accountId, key: requestId } },
+      where: { centerId_actorId_key: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", actorId: fixtures.clinicalPatient!.accountId, key: requestId } },
     })).toBeNull();
   });
 });

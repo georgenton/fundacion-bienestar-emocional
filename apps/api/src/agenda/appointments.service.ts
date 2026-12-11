@@ -1,8 +1,8 @@
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { activePeriod, activeRole, appointmentScope, capabilities, caseActions, type ActorContext } from "@fbe/access-policy";
-import { CancellationParty, Prisma, prisma, type Appointment, type AppointmentModality } from "@fbe/database";
+import { activeAccount, activePeriod, appointmentScope, capabilities, caseActions, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { CancellationParty, Prisma, centerPrisma as prisma, currentCenter, type Appointment, type AppointmentModality } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
 import { agendaTransaction } from "./agenda-transaction.js";
@@ -15,16 +15,18 @@ const localClock = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, weekda
   minute: "2-digit", hourCycle: "h23" });
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-const appointmentFields = {
+const appointmentFields = () => ({
   id: true, caseId: true, professionalId: true, serviceName: true, modality: true,
   startsAt: true, endsAt: true, occupiedUntil: true, durationMinutes: true, marginMinutes: true,
   currency: true, amountMinor: true, holdExpiresAt: true, status: true, attendance: true,
   cancellationParty: true, previousId: true, version: true,
   careCase: { select: { referenceCode: true } },
-  professional: { select: { person: { select: { displayName: true } } } },
-} satisfies Prisma.AppointmentSelect;
+  professional: { select: localPerson() },
+} satisfies Prisma.AppointmentSelect);
 
-type AppointmentView = Prisma.AppointmentGetPayload<{ select: typeof appointmentFields }>;
+type AppointmentView = Prisma.AppointmentGetPayload<{ select: ReturnType<typeof appointmentFields> }>;
+const presentAppointment = ({ professional, ...item }: AppointmentView) =>
+  ({ ...item, professional: { person: localName(professional) } });
 type Slot = { professionalId: string; startsAt: Date; endsAt: Date; occupiedUntil: Date };
 
 function conflict(code: string): never {
@@ -68,7 +70,7 @@ export class AppointmentsService {
           { OR: [{ status: { notIn: ["HELD", "EXPIRED"] } }, { status: "HELD", holdExpiresAt: { gt: now } }] },
         ],
       },
-      select: appointmentFields,
+      select: appointmentFields(),
       orderBy: [{ startsAt: "asc" }, { id: "asc" }],
       take: 500,
     });
@@ -81,7 +83,7 @@ export class AppointmentsService {
         context: { resultCount: appointments.length },
       },
     });
-    return { timezone, appointments };
+    return { timezone, appointments: appointments.map(presentAppointment) };
   }
 
   async journey(actor: ActorContext, start: unknown, end: unknown) {
@@ -153,7 +155,7 @@ export class AppointmentsService {
             currency: tariff.currency, amountMinor: tariff.amountMinor, createdByAccountId: actor.accountId,
             holdExpiresAt: new Date(Math.min(now.getTime() + holdDuration, startsAt.getTime())),
           },
-          select: appointmentFields,
+          select: appointmentFields(),
         });
       });
   }
@@ -171,7 +173,7 @@ export class AppointmentsService {
       await this.requireAvailable(db, now, appointment.caseId, appointment.serviceId, appointment, id);
       return db.appointment.update({
         where: { id }, data: { status: "CONFIRMED", holdExpiresAt: null, version: { increment: 1 } },
-        select: appointmentFields,
+        select: appointmentFields(),
       });
     });
   }
@@ -204,7 +206,7 @@ export class AppointmentsService {
             currency: original.currency, amountMinor: original.amountMinor, status: "CONFIRMED",
             createdByAccountId: actor.accountId,
           },
-          select: appointmentFields,
+          select: appointmentFields(),
         });
       });
   }
@@ -227,7 +229,7 @@ export class AppointmentsService {
             status: "CANCELLED", holdExpiresAt: null, cancellationParty: party, changeReason: reason,
             version: { increment: 1 },
           },
-          select: appointmentFields,
+          select: appointmentFields(),
         });
       });
   }
@@ -244,7 +246,7 @@ export class AppointmentsService {
         }
         if (appointment.startsAt > now) conflict("APPOINTMENT_NOT_STARTED");
         return db.appointment.update({
-          where: { id }, data: { attendance, version: { increment: 1 } }, select: appointmentFields,
+          where: { id }, data: { attendance, version: { increment: 1 } }, select: appointmentFields(),
         });
       });
   }
@@ -260,7 +262,9 @@ export class AppointmentsService {
     try {
       return await agendaTransaction(async (db, now) => {
         await this.policy.requireCurrentCapability(db, actor, capability, now);
-        const previous = await db.agendaRequest.findUnique({ where: { actorId_key: { actorId: actor.accountId, key } } });
+        const previous = await db.agendaRequest.findUnique({
+          where: { centerId_actorId_key: { centerId: actor.centerId, actorId: actor.accountId, key } },
+        });
         if (previous) {
           if (previous.fingerprint !== fingerprint) conflict("REQUEST_ID_CONFLICT");
           return previous.result;
@@ -269,7 +273,7 @@ export class AppointmentsService {
         if (action === "APPOINTMENT_CONFIRM" || action === "APPOINTMENT_RESCHEDULE") {
           await enqueueReminder(db, now, result);
         }
-        const response = JSON.parse(JSON.stringify(result)) as Prisma.InputJsonObject;
+        const response = JSON.parse(JSON.stringify(presentAppointment(result))) as Prisma.InputJsonObject;
         await db.agendaRequest.create({ data: { actorId: actor.accountId, key, fingerprint, result: response } });
         const originalId = result.previousId && action === "APPOINTMENT_RESCHEDULE" ? result.previousId : null;
         await this.policy.recordOperation(db, actor, capability, action, "Appointment", result.id, {
@@ -278,8 +282,8 @@ export class AppointmentsService {
         return response;
       });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2004" &&
-          /appointment_professional_occupied|23P01/i.test(JSON.stringify(error.meta))) conflict("APPOINTMENT_CONFLICT");
+      if ((error instanceof Prisma.PrismaClientKnownRequestError || error instanceof Prisma.PrismaClientUnknownRequestError) &&
+          /appointment_professional_occupied|23P01/i.test(error.message)) conflict("APPOINTMENT_CONFLICT");
       throw error;
     }
   }
@@ -315,8 +319,7 @@ export class AppointmentsService {
       where: {
         professionalId, serviceId, enabled: true,
         professional: {
-          status: "ACTIVE", person: { synthetic: true, archivedAt: null },
-          AND: [{ roles: { some: activeRole("PROFESSIONAL", now) } }, { roles: { some: activeRole("PROFESSIONAL", startsAt) } }],
+          AND: [activeAccount("PROFESSIONAL", now), activeAccount("PROFESSIONAL", startsAt)],
         },
       },
       select: { professionalId: true },
@@ -337,7 +340,9 @@ export class AppointmentsService {
     const weekday = weekdays.indexOf(parts.find(part => part.type === "weekday")!.value) + 1;
     const startsMinute = Number(parts.find(part => part.type === "hour")!.value) * 60 +
       Number(parts.find(part => part.type === "minute")!.value);
-    const hours = await db.professionalHours.findUnique({ where: { professionalId_weekday: { professionalId, weekday } } });
+    const hours = await db.professionalHours.findUnique({
+      where: { centerId_professionalId_weekday: { centerId: currentCenter(), professionalId, weekday } },
+    });
     if (!hours || startsMinute < hours.opensMinute ||
         startsMinute + (occupiedUntil.getTime() - startsAt.getTime()) / minute > hours.closesMinute) {
       conflict("OUTSIDE_PROFESSIONAL_HOURS");
@@ -351,17 +356,11 @@ export class AppointmentsService {
 
     // This write releases expired ranges in the same transaction as a new claim.
     // The exclusion constraint is the final guard, including outside this API.
-    await db.appointment.updateMany({
-      where: { professionalId, status: "HELD", holdExpiresAt: { lte: now } },
-      data: { status: "EXPIRED", version: { increment: 1 } },
-    });
-    const occupied = await db.appointment.findFirst({
-      where: {
-        professionalId, ...(exclude ? { id: { not: exclude } } : {}),
-        status: { in: ["CONFIRMED", "HELD"] }, startsAt: { lt: occupiedUntil }, occupiedUntil: { gt: startsAt },
-      },
-      select: { id: true },
-    });
-    if (occupied) conflict("APPOINTMENT_CONFLICT");
+    await db.$queryRaw`SELECT fbe_expire_professional_holds(${professionalId}::uuid)`;
+    const [slotState] = await db.$queryRaw<{ occupied: boolean }[]>`
+      SELECT fbe_professional_occupied(${professionalId}::uuid, ${startsAt}::timestamptz,
+        ${occupiedUntil}::timestamptz, ${exclude ?? null}::uuid) AS occupied
+    `;
+    if (slotState?.occupied) conflict("APPOINTMENT_CONFLICT");
   }
 }

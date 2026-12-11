@@ -1,16 +1,17 @@
-import { activeAccount, activePeriod, foundationMembershipScope, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
-import { prisma, type Appointment, type Prisma } from "@fbe/database";
+import { activeAccount, activePeriod, assertCenterRuntime, centerMembershipScope, enabledCenters } from "@fbe/access-policy";
+import { centerPrisma, currentCenter, inCenter, prisma, type Appointment, type Prisma } from "@fbe/database";
 
 const oneDay = 86_400_000;
 const message = "Tiene una cita de prueba programada. Consulte su horario en el portal autenticado.";
 
 function recipientScope(caseId: string, now: Date): Prisma.UserAccountWhereInput {
+  const centerId = currentCenter();
   return {
     ...activeAccount("PATIENT", now),
-    reminderPreference: { enabled: true, centerId: FOUNDATION_CENTER_ID },
-    memberships: { some: { ...foundationMembershipScope,
+    reminderPreferences: { some: { enabled: true, centerId } },
+    memberships: { some: { ...centerMembershipScope(centerId),
       person: { synthetic: true, archivedAt: null, participants: { some: {
-        caseId, centerId: FOUNDATION_CENTER_ID, kind: "PATIENT", portalAccess: true, ...activePeriod(now),
+        caseId, centerId, kind: "PATIENT", portalAccess: true, ...activePeriod(now),
         careCase: { synthetic: true, status: "OPEN" },
       } } },
     } },
@@ -41,14 +42,27 @@ export async function enqueueReminder(db: Prisma.TransactionClient, now: Date,
 }
 
 export async function dispatchReminders() {
-  return prisma.$transaction(async db => {
+  await assertCenterRuntime();
+  const centers = await prisma.center.findMany({ where: enabledCenters(), select: { id: true } });
+  const total = { attempted: 0, delivered: 0, skipped: 0 };
+  for (const { id } of centers) {
+    const result = await inCenter(id, () => dispatchCenter(id));
+    total.attempted += result.attempted;
+    total.delivered += result.delivered;
+    total.skipped += result.skipped;
+  }
+  return total;
+}
+
+function dispatchCenter(centerId: string) {
+  return centerPrisma.$transaction(async db => {
     // Agenda mutations and delivery use the same transaction lock. The private
     // synthetic outbox and the transition commit in one PostgreSQL transaction.
     await db.$executeRaw`SELECT pg_advisory_xact_lock(614023007)`;
     const [instant] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
     const now = instant!.now;
     const jobs = await db.reminderJob.findMany({
-      where: { state: "READY", scheduledAt: { lte: now }, appointment: { careCase: { centerId: FOUNDATION_CENTER_ID } } }, orderBy: { scheduledAt: "asc" },
+      where: { state: "READY", scheduledAt: { lte: now }, appointment: { careCase: { centerId } } }, orderBy: { scheduledAt: "asc" },
       include: { appointment: true }, take: 40,
     });
     let delivered = 0;

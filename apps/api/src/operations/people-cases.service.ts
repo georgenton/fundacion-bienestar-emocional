@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeRole, caseActions, capabilities, type ActorContext } from "@fbe/access-policy";
-import { AppointmentModality, prisma } from "@fbe/database";
+import { activeRole, caseActions, capabilities, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { AppointmentModality, centerPrisma as prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
 import { choice, instant, invalid, object, syntheticEmail, text, uuid } from "./input.js";
 
-const personSummary = {
+const personSummary = (centerId: string) => ({
   id: true, displayName: true, contactEmail: true, createdAt: true,
-  userAccount: { select: { status: true } },
-} as const;
+  memberships: { where: { centerId }, select: { status: true, account: { select: { id: true, status: true } } } },
+} as const);
+function displayPerson<T extends { memberships: readonly { status: string; account: { id: string; status: string } }[] }>({
+  memberships, ...record
+}: T) {
+  return { ...record, userAccount: memberships[0]?.account ?? null, membershipStatus: memberships[0]?.status ?? null };
+}
 const personNotAvailable = () => new NotFoundException({ code: "PERSON_NOT_AVAILABLE" });
 
 @Injectable()
@@ -29,11 +34,11 @@ export class PeopleCasesService {
       },
       orderBy: [{ displayName: "asc" }, { id: "asc" }],
       take: 50,
-      select: personSummary,
+      select: personSummary(actor.centerId),
     });
     await this.policy.recordOperation(prisma, actor, capabilities.personManage, "PERSON_LIST", "Person",
       undefined, { resultCount: people.length });
-    return people;
+    return people.map(displayPerson);
   }
 
   async person(actor: ActorContext, id: string) {
@@ -41,8 +46,7 @@ export class PeopleCasesService {
     const person = await prisma.person.findFirst({
       where: { id, centerId: actor.centerId, archivedAt: null, synthetic: true },
       select: {
-        ...personSummary,
-        memberships: { where: { centerId: actor.centerId }, select: { status: true } },
+        ...personSummary(actor.centerId),
         participants: {
           where: { kind: "PATIENT", careCase: { synthetic: true } },
           orderBy: { startsAt: "desc" },
@@ -54,7 +58,7 @@ export class PeopleCasesService {
                 orderBy: { startsAt: "desc" },
                 select: {
                   id: true, function: true, startsAt: true, endsAt: true, revokedAt: true, allowedActions: true,
-                  account: { select: { id: true, person: { select: { displayName: true } } } },
+                  account: { select: { id: true, ...localPerson(actor.centerId) } },
                 },
               },
             },
@@ -64,9 +68,13 @@ export class PeopleCasesService {
     });
     if (!person) throw personNotAvailable();
     await this.policy.recordOperation(prisma, actor, capabilities.personManage, "PERSON_READ", "Person", id);
-    const { participants, memberships, ...record } = person;
-    return { ...record, membershipStatus: memberships[0]?.status ?? null,
-      cases: participants.map(({ careCase }) => careCase) };
+    const { participants, ...record } = person;
+    return { ...displayPerson(record), cases: participants.map(({ careCase }) => ({
+      ...careCase,
+      assignments: careCase.assignments.map(({ account, ...grant }) => ({
+        ...grant, account: { id: account.id, person: localName(account) },
+      })),
+    })) };
   }
 
   async createPerson(actor: ActorContext, body: unknown) {
@@ -78,10 +86,10 @@ export class PeopleCasesService {
     return prisma.$transaction(async (db) => {
       await this.policy.requireCurrentCapability(db, actor, capability, new Date());
       const person = await db.person.create({
-        data: { displayName, contactEmail, synthetic: true }, select: personSummary,
+        data: { displayName, contactEmail, synthetic: true }, select: personSummary(actor.centerId),
       });
       await this.policy.recordOperation(db, actor, capability, "PERSON_REGISTER", "Person", person.id);
-      return person;
+      return displayPerson(person);
     });
   }
 

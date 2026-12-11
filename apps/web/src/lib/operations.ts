@@ -7,10 +7,14 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, body?: object, signal?: AbortSignal,
-  read?: (response: Response) => Promise<T>): Promise<T> {
+  read?: (response: Response) => Promise<T>, centerId?: string): Promise<T> {
   const response = await fetch(`${apiBaseUrl}/api/${path}`, {
     credentials: "include", cache: "no-store", ...(signal ? { signal } : {}),
-    ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(centerId ? { "X-FBE-Center": centerId } : {}),
+    },
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) throw new ApiError((await response.json())?.code ?? "REQUEST_FAILED", response.status);
   return read ? read(response) : response.json();
@@ -27,6 +31,7 @@ const errors: Record<string, string> = {
   PERSON_NOT_AVAILABLE: "La persona seleccionada ya no está disponible.",
   PATIENT_ROLE_REQUIRED: "Esta invitación solo permite vincular una cuenta de paciente.",
   ACCOUNT_ALREADY_LINKED: "La persona o el correo de acceso ya está vinculado a una cuenta.",
+  USE_CENTER_REVOCATION: "Para esta cuenta, retire el acceso al centro desde su ficha.",
   SERVICE_NOT_AVAILABLE: "El servicio seleccionado ya no existe.",
   SERVICE_MODALITY_REQUIRED: "Habilite al menos una modalidad para activar el servicio.",
   SERVICE_MODALITY_DISABLED: "El servicio o la modalidad no está habilitado.",

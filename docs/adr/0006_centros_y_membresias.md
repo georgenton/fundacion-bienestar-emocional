@@ -2,6 +2,8 @@
 
 **Estado.** Adoptado para la transición sintética de la Fundación en el [issue #39](https://github.com/georgenton/fundacion-bienestar-emocional/issues/39). El alta de centros y el aislamiento completo se entregan después.
 
+La transición histórica se conserva aquí. La octava migración, el ámbito de las peticiones y el ensayo de Horizonte se describen en el [documento de aislamiento](../27_aislamiento_de_centros.md).
+
 ## Decisión
 
 Se mantienen una aplicación, una base PostgreSQL, Better Auth/MFA y el worker. `AuthUser` conserva credenciales y sesiones. `UserAccount` conserva el identificador de cuenta, el estado global y las referencias históricas de autoría. Los roles son definiciones del catálogo y sus asignaciones adquieren ámbito de centro.

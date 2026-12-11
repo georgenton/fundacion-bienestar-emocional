@@ -6,7 +6,6 @@ import type { Requester } from "../common";
 import { Loading, onForm, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
-import { foundationName } from "../appearance";
 import { BackToJourney } from "./shell";
 
 export type Navigate = (next: () => void) => void;
@@ -30,8 +29,9 @@ const noteLabel: Record<NoteState, string> = {
   DRAFT: "Borrador guardado", RETURNED: "Nota devuelta", IN_REVIEW: "En revisión", VALIDATED: "Nota validada",
 };
 
-export function Consultation({ appointment, resumeDraft, request, guard, onBack }: {
+export function Consultation({ appointment, resumeDraft, request, guard, onBack, centerName }: {
   appointment: JourneyAppointment; resumeDraft: boolean; request: Requester; guard: RefObject<Navigate | null>; onBack: () => void;
+  centerName: string;
 }) {
   const path = `clinical/cases/${appointment.caseId}`;
   const records = useResource<ClinicalRecord>(request, path);
@@ -48,13 +48,13 @@ export function Consultation({ appointment, resumeDraft, request, guard, onBack 
 
   return <Attention appointment={appointment} request={request} path={path} record={records.value}
     refresh={records.reload} resumeDraft={resumeDraft} guard={guard} onBack={onBack} consentLabel={consentLabel}
-    consentActive={!!consent && !consent.withdrawnAt} />;
+    consentActive={!!consent && !consent.withdrawnAt} centerName={centerName} />;
 }
 
-function Attention({ appointment, request, path, record, refresh, resumeDraft, guard, onBack, consentLabel, consentActive }: {
+function Attention({ appointment, request, path, record, refresh, resumeDraft, guard, onBack, consentLabel, consentActive, centerName }: {
   appointment: JourneyAppointment; request: Requester; path: string; record: ClinicalRecord;
   refresh: () => Promise<void>; resumeDraft: boolean; guard: RefObject<Navigate | null>; onBack: () => void;
-  consentLabel: string; consentActive: boolean;
+  consentLabel: string; consentActive: boolean; centerName: string;
 }) {
   const encounter = record.encounters.find(item => item.appointmentId === appointment.id && item.professionalId === record.actorId);
   const own = encounter?.notes.filter(note => note.authorId === record.actorId) ?? [];
@@ -179,7 +179,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const status = busy ? "Actualizando atención…" : dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
   return <section className="journey-consultation">
     <header className="journey-attention-header">
-      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{foundationName}</small></div>
+      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small></div>
       <div className="journey-attention-sub">
         <span className="journey-avatar" aria-hidden="true">FBE</span>
         <div><h1>{appointment.patientName ?? appointment.caseCode}</h1>

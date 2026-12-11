@@ -6,6 +6,7 @@ import { api, explain } from "../../lib/operations";
 
 export default function Activate() {
   const [token, setToken] = useState("");
+  const [center, setCenter] = useState<string>();
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -14,10 +15,12 @@ export default function Activate() {
   useEffect(() => {
     // Keep the initial invitation out of referrers and the browser history.
     const location = window.location;
-    const value = new URLSearchParams(location.hash.slice(1)).get("token") ?? new URLSearchParams(location.search).get("token");
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    const value = fragment.get("token") ?? new URLSearchParams(location.search).get("token");
     // A repeated development effect must preserve the token captured before URL cleanup.
     if (value) {
       setToken(value);
+      setCenter(fragment.get("center") ?? undefined);
       window.history.replaceState(null, "", location.pathname);
     }
     setReady(true);
@@ -35,7 +38,7 @@ export default function Activate() {
     setBusy(true);
     setMessage("");
     try {
-      const result = await api<{ mfaEnrollmentRequired: boolean }>("invitations/activate", { token, password });
+      const result = await api<{ mfaEnrollmentRequired: boolean }>("invitations/activate", { token, password }, undefined, undefined, center);
       form.reset();
       setToken("");
       setActivated(true);

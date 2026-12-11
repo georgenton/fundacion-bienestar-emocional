@@ -3,4 +3,7 @@ import type { ActorContext } from "@fbe/access-policy";
 
 export type AuthenticatedActor = ActorContext;
 
-export type AuthenticatedRequest = Request & { actor: AuthenticatedActor };
+export type AuthenticatedRequest = Request & {
+  actor: AuthenticatedActor;
+  centers: { id: string; name: string; slug: string }[];
+};

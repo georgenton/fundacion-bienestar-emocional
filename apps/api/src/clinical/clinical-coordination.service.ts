@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
-import { activeAccount, activePeriod, assignmentRoles, capabilities, clinicalGrants, type ActorContext } from "@fbe/access-policy";
-import { prisma } from "@fbe/database";
+import { activeAccount, activePeriod, assignmentRoles, capabilities, centerMembershipScope, clinicalGrants, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { centerPrisma as prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, instant, invalid, object, uuid } from "../operations/input.js";
 import { audit, audited, clinicalTransaction, conflict, unavailable } from "./clinical-access.js";
@@ -12,22 +12,24 @@ export class ClinicalCoordinationService {
   async directory(actor: ActorContext) {
     await this.policy.requireCapability(actor, capabilities.clinicalCoordinate, "CaseAssignment");
     const now = new Date();
-    const people = await prisma.userAccount.findMany({
-      where: { OR: Object.values(assignmentRoles).map(role => activeAccount(role, now)) },
-      select: { id: true, person: { select: { displayName: true } },
+    const people = await prisma.centerMembership.findMany({
+      where: { ...centerMembershipScope(actor.centerId),
+        account: { OR: Object.values(assignmentRoles).map(role => activeAccount(role, now)) } },
+      select: { accountId: true, person: { select: { displayName: true } },
         roles: { where: activePeriod(now), select: { role: { select: { code: true } } } } },
       orderBy: { person: { displayName: "asc" } }, take: 100,
     });
-    return people.map(({ id, person, roles }) => ({ id, name: person.displayName, roles: roles.map(item => item.role.code) }));
+    return people.map(({ accountId, person, roles }) => ({ id: accountId, name: person.displayName, roles: roles.map(item => item.role.code) }));
   }
 
   grants(actor: ActorContext, caseId: string) {
     return clinicalTransaction(async (db, now) => {
       await this.policy.requireCurrentCapability(db, actor, capabilities.clinicalCoordinate, now);
       if (!(await db.careCase.findFirst({ where: { id: caseId, synthetic: true }, select: { id: true } }))) unavailable();
-      return db.caseAssignment.findMany({ where: { caseId, allowedActions: { has: "RECORD_READ" } },
+      const grants = await db.caseAssignment.findMany({ where: { caseId, allowedActions: { has: "RECORD_READ" } },
         select: { id: true, function: true, accountId: true, practiceId: true, startsAt: true, endsAt: true, revokedAt: true,
-          account: { select: { person: { select: { displayName: true } } } } }, orderBy: { startsAt: "desc" } });
+          account: { select: localPerson(actor.centerId) } }, orderBy: { startsAt: "desc" } });
+      return grants.map(({ account, ...grant }) => ({ ...grant, account: { person: localName(account) } }));
     });
   }
 

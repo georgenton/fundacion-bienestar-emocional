@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { caseActions, clinicalAssignment, portalPatient, type ActorContext } from "@fbe/access-policy";
-import { prisma, type Prisma } from "@fbe/database";
+import { centerPrisma as prisma, type Prisma } from "@fbe/database";
 import { object, text, uuid } from "../operations/input.js";
 import { audit, audited, clinicalTransaction, conflict, requireAssignment, unavailable } from "./clinical-access.js";
 import { casePatient } from "./consents.service.js";

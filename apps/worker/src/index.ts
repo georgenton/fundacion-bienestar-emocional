@@ -1,5 +1,5 @@
-import { CaseAccessPolicy, caseActions, findFoundationIdentity, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
-import { prisma, type PrismaClient } from "@fbe/database";
+import { assertCenterRuntime, CaseAccessPolicy, caseActions, centerActor, enabledCenters, FOUNDATION_CENTER_ID } from "@fbe/access-policy";
+import { centerPrisma, inCenter, prisma } from "@fbe/database";
 
 export type CaseDeliveryJob = Readonly<{ accountId: string; caseId: string; centerId?: string }>;
 export type CaseDeliveryResult = Readonly<{
@@ -9,23 +9,23 @@ export type CaseDeliveryResult = Readonly<{
 }>;
 
 export class CaseDeliveryWorker {
-  private readonly policy: CaseAccessPolicy;
-
-  constructor(private readonly database: PrismaClient = prisma) {
-    this.policy = new CaseAccessPolicy(database);
-  }
+  private readonly policy = new CaseAccessPolicy(centerPrisma);
 
   async execute(job: CaseDeliveryJob, at = new Date()): Promise<CaseDeliveryResult> {
-    if (job.centerId !== undefined && job.centerId !== FOUNDATION_CENTER_ID) {
+    await assertCenterRuntime();
+    const centerId = job.centerId ?? FOUNDATION_CENTER_ID;
+    if (!await prisma.center.findFirst({ where: { ...enabledCenters(), id: centerId }, select: { id: true } })) {
       return { delivered: false, reasonCode: "CENTER_NOT_AVAILABLE" };
     }
-    const account = await findFoundationIdentity(this.database, { id: job.accountId }, at);
+    const account = await prisma.userAccount.findUnique({ where: { id: job.accountId },
+      select: { id: true, authUserId: true, status: true } });
     if (!account || account.status !== "ACTIVE") {
       return { delivered: false, reasonCode: "ACCOUNT_INACTIVE" };
     }
-    if (!account.actor) return { delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" };
+    const actor = await centerActor(account, centerId, at);
+    if (!actor) return { delivered: false, reasonCode: "CENTER_MEMBERSHIP_REQUIRED" };
 
-    const decision = await this.policy.authorizeCase(account.actor, caseActions.overviewRead, job.caseId, at);
+    const decision = await inCenter(centerId, () => this.policy.authorizeCase(actor, caseActions.overviewRead, job.caseId, at));
     if (!decision.allowed) return { delivered: false, reasonCode: decision.reasonCode };
     return {
       delivered: true,
