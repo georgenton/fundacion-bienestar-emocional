@@ -68,6 +68,7 @@ async function submit(scope, page, name, path) {
 async function capture(page, name) {
   if (!evidenceDir) return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({ path: join(evidenceDir, `${name}-ventana.png`) });
   await page.screenshot({
     path: join(evidenceDir, `${name}.png`), fullPage: true, style: ".patient-tabs { position: static; }",
   });
@@ -94,7 +95,7 @@ function moneyText(cents) {
 }
 
 function portalBalance(page, cents) {
-  return page.getByRole("region", { name: "Saldo de la consulta" }).locator("dd").last()
+  return page.getByRole("region", { name: "Saldo de la consulta" }).locator(".patient-balance dd")
     .filter({ hasText: moneyText(cents) }).waitFor();
 }
 
@@ -170,6 +171,10 @@ try {
       getComputedStyle(node).outlineWidth === "2px" && getComputedStyle(node).outlineOffset === "2px"));
     await capture(patient, `${key}-cita`);
   }
+  await patient.setViewportSize({ width: 320, height: 844 });
+  await checkMedia(patient);
+  await capture(patient, "cita-320");
+  await patient.setViewportSize({ width: 390, height: 844 });
   await button(patient, "Mi cuenta").tap();
   await portalBalance(patient, 2000);
   await button(patient, "Declarar un pago").tap();

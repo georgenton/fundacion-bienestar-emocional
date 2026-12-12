@@ -61,6 +61,7 @@ async function book(reception, caseId, professionalId, day, time) {
 async function capture(page, name) {
   if (!evidence) return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({ path: join(evidence, `${name}-ventana.png`) });
   await page.screenshot({ path: join(evidence, `${name}.png`), fullPage: true });
 }
 
@@ -96,6 +97,7 @@ async function checkBrand(page, theme) {
     await img.decode();
     if (!img.src.endsWith(name) || img.naturalWidth === 0) throw new Error("El logotipo aprobado no cargó");
   }, expected);
+  await page.locator(".journey-day .journey-clock").first().waitFor();
   assert(await page.evaluate(async () => {
     const sans = await document.fonts.load('600 16px "Atkinson Hyperlegible Next"', "Preparación");
     const mono = await document.fonts.load('600 16px "Atkinson Hyperlegible Mono"', "10:00");
@@ -126,7 +128,7 @@ try {
   if (evidence) await mkdir(evidence, { recursive: true, mode: 0o700 });
   const reception = await signIn(actors.reception);
   const coordinator = await signIn(actors.clinicalCoordinator);
-  const professional = await signIn(actors.professional, { viewport: { width: 1440, height: 920 } });
+  const professional = await signIn(actors.professional, { viewport: { width: 1440, height: 900 } });
   const other = await signIn(actors.professionalB);
   const proId = actors.professional.accountId;
   const service = await call(reception, "agenda/catalog/services", {

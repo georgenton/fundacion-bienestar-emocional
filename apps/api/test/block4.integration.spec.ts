@@ -80,7 +80,8 @@ async function booking(suffix: string, minutes: number, attended = false) {
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "fbe-economy-files-"));
   process.env.FBE_PRIVATE_ATTACHMENTS_DIR = dir;
-  fixtures = JSON.parse(await readFile(resolve(process.cwd(), "../../.local/demo-credentials.json"), "utf8")).actors;
+  const fixtureDirectory = process.env.FBE_FIXTURE_DIRECTORY ?? "../../.local";
+  fixtures = JSON.parse(await readFile(resolve(fixtureDirectory, "demo-credentials.json"), "utf8")).actors;
   app = await createApp();
   const [clock] = await prisma.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
   instant = new Date(Math.floor(clock!.now.getTime() / (5 * minute)) * 5 * minute);
@@ -269,14 +270,19 @@ describe("Finanzas y portal sintéticos con PostgreSQL", () => {
     expect(ok(await call("clinicalPatient", `${video}/join`, {})).url).toBe(url);
     expect((await call("clinicalSupport", `${video}/join`, {})).status).toBe(404);
 
-    const day = new Date(shifted(150).getTime() - 300 * minute);
+    const guayaquilTime = (date: Date) => new Date(date.getTime() - 300 * minute);
+    const candidate = guayaquilTime(shifted(150));
+    const startMinute = candidate.getUTCHours() * 60 + candidate.getUTCMinutes();
+    // Si cruza la medianoche local, usar un turno después de la cita que se cancelará.
+    const replacementStart = shifted(startMinute + first.durationMinutes + first.marginMinutes > 1440 ? 270 : 150);
+    const weekday = guayaquilTime(replacementStart).getUTCDay() || 7;
     await prisma.professionalHours.upsert({
-      where: { centerId_professionalId_weekday: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", professionalId: first.professionalId, weekday: day.getUTCDay() || 7 } },
-      create: { professionalId: first.professionalId, weekday: day.getUTCDay() || 7, opensMinute: 0, closesMinute: 1440 },
+      where: { centerId_professionalId_weekday: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", professionalId: first.professionalId, weekday } },
+      create: { professionalId: first.professionalId, weekday, opensMinute: 0, closesMinute: 1440 },
       update: { opensMinute: 0, closesMinute: 1440 },
     });
     const { id: replacement } = ok(await call("reception", `agenda/appointments/${first.id}/reschedule`, {
-      version: first.version, professionalId: first.professionalId, startsAt: shifted(150).toISOString(),
+      version: first.version, professionalId: first.professionalId, startsAt: replacementStart.toISOString(),
       reason: "Reprogramación de simulación", requestId: randomUUID(),
     }));
     expect(ok(await cmd("reception", "OBLIGATION", { appointmentId: replacement })).id).toBe(obligationId);

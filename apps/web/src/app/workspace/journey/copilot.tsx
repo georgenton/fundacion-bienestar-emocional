@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, dateLabel, explain } from "../../../lib/operations";
 import type { Requester } from "../common";
+import { focusIntoView } from "./focus";
 
 export const copilotTasks = {
   prepare: "Preparar", organize: "Ordenar", review: "Revisar", question: "Pregunta libre",
@@ -15,7 +16,7 @@ type Source = { kind: CurrentSource } | { kind: "history"; noteId: string; adden
 type PriorSource = Extract<Source, { kind: "history" }> & {
   label: string; date: string; snippet: string; corrected: boolean;
 };
-type Fragment = { source: Source; original: string; value: string; label: string };
+type Fragment = { source: Source; original: string; value: string; label: string; draftVersion?: number; scratchOrigin?: string };
 type Result = { receipt: string; expires: number; fragmentDigest: string; proposal: string };
 type Draft = { value: string; version: number };
 type Proposal = Result & { task: Task; origin: Fragment; draft: Draft };
@@ -36,11 +37,13 @@ export function CopilotPanel({
 }: {
   appointmentId: string; request: Requester; draftVersion: number; getDraft: () => Draft; scratch: string;
   selectText: (kind: CurrentSource) => string; insert: (proposal: string, expected: Draft) => boolean;
-  close: (focusNote: boolean) => void; undo: (() => void) | undefined; undoConflict: boolean;
+  close: (focusNote: boolean, notice?: string) => void; undo: (() => void) | undefined; undoConflict: boolean;
   discardUndo: () => void; writable: boolean;
 }) {
   const path = `copilot/appointments/${appointmentId}`;
   const heading = useRef<HTMLHeadingElement>(null);
+  const fragmentEditor = useRef<HTMLTextAreaElement>(null);
+  const proposalEditor = useRef<HTMLTextAreaElement>(null);
   const requestInFlight = useRef<AbortController | null>(null);
   const policy = useRef<Status | undefined>(undefined);
   const [status, setStatus] = useState<Status>();
@@ -55,6 +58,7 @@ export function CopilotPanel({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
+  const [revisionChanged, setRevisionChanged] = useState(false);
 
   const cancel = useCallback(() => {
     requestInFlight.current?.abort();
@@ -68,20 +72,24 @@ export function CopilotPanel({
     setQuestion("");
     setProposal(undefined);
     setEdited("");
+    setRevisionChanged(false);
     setNotice("");
     setProblem("");
   }, [cancel]);
 
   useLayoutEffect(() => {
-    if (fragment?.source.kind === "scratch" && !scratch.includes(fragment.original)) {
+    if (fragment?.source.kind === "scratch" && fragment.scratchOrigin !== scratch) {
       reset();
       setNotice("Los apuntes cambiaron. Seleccione el fragmento de nuevo.");
     }
   }, [fragment, scratch, reset]);
   useLayoutEffect(() => {
-    heading.current?.focus();
+    focusIntoView(heading.current, "start");
     return () => requestInFlight.current?.abort();
   }, []);
+  useLayoutEffect(() => {
+    if (proposal && proposal.draft.version === draftVersion) focusIntoView(proposalEditor.current);
+  }, [proposal, draftVersion]);
   useEffect(() => {
     const controller = new AbortController();
     let timeout: number;
@@ -144,6 +152,7 @@ export function CopilotPanel({
     setNotice("");
     setProposal(undefined);
     setEdited("");
+    setRevisionChanged(false);
     setFragment(input);
   }
 
@@ -153,31 +162,50 @@ export function CopilotPanel({
       setProblem(selection.trim() ? "Seleccione hasta 2.000 caracteres en el editor." : "Escriba o seleccione un fragmento primero.");
       return;
     }
-    choose({ source: { kind }, original: selection, value: selection, label: labels[kind] });
+    choose({ source: { kind }, original: selection, value: selection, label: labels[kind],
+      ...(kind === "draft" ? { draftVersion: getDraft().version } : { scratchOrigin: scratch }) });
   }
 
-  const validFragment = !!fragment?.value.trim() && fragment.original.includes(fragment.value);
-  const stale = !!proposal && proposal.draft.version !== draftVersion;
+  function leave(focusNote: boolean) {
+    const pending = requestInFlight.current !== null;
+    cancel();
+    close(focusNote, pending ? "Operación del copiloto cancelada. Su nota conserva el texto."
+      : proposal ? "Propuesta pendiente descartada. Su nota conserva el texto." : undefined);
+  }
+
+  const fragmentChanged = fragment?.source.kind === "draft" && fragment.draftVersion !== draftVersion;
+  const validFragment = !!fragment?.value.trim() && !fragmentChanged && fragment.original.includes(fragment.value);
+  const stale = revisionChanged || (!!proposal && proposal.draft.version !== draftVersion);
   const enabled = status?.available && status.settings.enabled;
   const active = enabled && status.settings[task];
+  const reviewing = !!proposal && enabled && !policyError && !stale;
 
   return <aside id="journey-copilot" className="journey-card journey-copilot" aria-labelledby="copilot-heading"
     onKeyDown={event => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.stopPropagation();
-        close(false);
+        leave(false);
       }
     }}>
     <header>
       <h2 id="copilot-heading" ref={heading} tabIndex={-1}>Copiloto</h2>
-      <button className="journey-button quiet" type="button" onClick={() => close(false)}>Cerrar copiloto</button>
+      <button className="journey-button quiet" type="button" onClick={() => leave(false)}>Cerrar copiloto</button>
     </header>
     <p className="journey-pill neutral">Simulación con datos de prueba</p>
+    {notice && <p role="status" className="journey-copilot-notice">{notice}</p>}
+    {undo && <button className="journey-button" type="button" onClick={() => {
+      undo();
+      setNotice("");
+    }}>Deshacer inserción</button>}
+    {undoConflict && <div role="alert" className="journey-error">
+      La inserción se editó. Revise esos cambios en la nota.
+      <button className="journey-button" type="button" onClick={discardUndo}>Conservar edición</button>
+    </div>}
     {policyError ? <>
       <p role="alert" className="journey-error">{policyError}</p>
       <button className="journey-button" type="button" onClick={() => reload(value => value + 1)}>Volver a comprobar</button>
     </> : !status ? <p role="status">Comprobando disponibilidad…</p>
-      : !enabled ? <p role="status">Desactivado por el centro</p> : <>
+      : !enabled ? <p role="status">Desactivado por el centro</p> : !reviewing && !stale && <>
         <div><label htmlFor="copilot-task">Tarea</label><select id="copilot-task" value={task} onChange={event => {
           reset();
           setTask(event.target.value as Task);
@@ -214,7 +242,7 @@ export function CopilotPanel({
             if (!validFragment || !fragment) return;
             const origin = fragment;
             const baseline = getDraft();
-            if (origin.source.kind === "draft" && !baseline.value.includes(origin.value)) {
+            if (origin.source.kind === "draft" && origin.draftVersion !== baseline.version) {
               setProblem("El fragmento ya no coincide con el borrador. Seleccione el texto de nuevo.");
               return;
             }
@@ -227,6 +255,10 @@ export function CopilotPanel({
                 task, source: origin.source, fragment: origin.value, confirmed: true, question, draftDigest,
               }, signal);
               signal.throwIfAborted();
+              if (getDraft().version !== baseline.version) {
+                setRevisionChanged(true);
+                return;
+              }
               setProposal({ ...result, task, origin, draft: baseline });
               setEdited(result.proposal);
             });
@@ -235,14 +267,15 @@ export function CopilotPanel({
             {fragment.source.kind === "history" && fragment.original.length === fragmentLimit &&
               <p className="journey-muted">Se muestran los primeros 2.000 caracteres. Revise si la última frase está completa.</p>}
             <label>Fragmento exacto para confirmar
-              <textarea rows={4} value={fragment.value} maxLength={fragmentLimit} disabled={busy}
+              <textarea ref={fragmentEditor} rows={4} value={fragment.value} maxLength={fragmentLimit} disabled={busy}
                 onChange={event => {
                   setProposal(undefined);
                   setEdited("");
                   setFragment({ ...fragment, value: event.target.value });
                 }} />
             </label>
-            <small className="journey-muted">Puede recortar el texto manteniendo un fragmento de la fuente.</small>
+            {fragmentChanged ? <p role="status">El fragmento ya no coincide con el borrador. Seleccione el texto de nuevo.</p>
+              : <small className="journey-muted">Puede recortar el texto manteniendo un fragmento de la fuente.</small>}
             {task === "question" && <label>Pregunta sobre el fragmento<input value={question} required minLength={3} maxLength={300}
               disabled={busy} onChange={event => { setQuestion(event.target.value); setProposal(undefined); setEdited(""); }} /></label>}
             <div className="journey-actions">
@@ -256,22 +289,35 @@ export function CopilotPanel({
         </>}
       </>}
     {busy && <p role="status">Procesando la solicitud…</p>}
-    {busy && !fragment && <button className="journey-button" type="button" onClick={cancel}>Cancelar operación</button>}
+    {busy && (!fragment || reviewing || stale) && <button className="journey-button" type="button" onClick={() => {
+      cancel();
+      setNotice("Operación cancelada. Su nota sigue disponible.");
+    }}>Cancelar operación</button>}
     {problem && <p role="alert" className="journey-error">{problem}</p>}
-    {proposal && enabled && !policyError && <section className="journey-copilot-result" aria-label="Propuesta del copiloto">
-      <details><summary>Ver origen</summary><p>{proposal.origin.label}</p>
-        <blockquote className="journey-narrative">{proposal.origin.value}</blockquote>
-      </details>
+    {stale && enabled && !policyError && <>
+      <p role="status">El borrador cambió. Revise la versión actual y vuelva a generar la propuesta.</p>
+      <button className="journey-button" type="button" onClick={() => {
+        reset();
+        setNotice("Revise el editor y confirme un fragmento de nuevo.");
+      }}>Revisar el borrador actual</button>
+    </>}
+    {reviewing && proposal && <section className="journey-copilot-result" aria-label="Propuesta del copiloto">
+      <h3>{copilotTasks[proposal.task]} · Revisar propuesta</h3>
       <label>Propuesta editable
-        <textarea rows={6} value={edited} onChange={event => setEdited(event.target.value)} disabled={busy} />
+        <textarea ref={proposalEditor} rows={5} value={edited} onChange={event => setEdited(event.target.value)} disabled={busy} />
       </label>
-      {stale ? <>
-        <p role="status">El borrador cambió. Revise la versión actual y vuelva a generar la propuesta.</p>
-        <button className="journey-button" type="button" onClick={() => {
-          reset();
-          setNotice("Revise el editor y confirme un fragmento de nuevo.");
-        }}>Revisar el borrador actual</button>
-      </> : <button className="journey-button primary" type="button"
+      <div className="journey-copilot-review-actions">
+        <details><summary>Ver origen</summary><p>{proposal.origin.label}</p>
+          <blockquote className="journey-narrative">{proposal.origin.value}</blockquote>
+        </details>
+        <button className="journey-button quiet" type="button" disabled={busy} onClick={() => {
+          setProposal(undefined);
+          setEdited("");
+          setProblem("");
+          requestAnimationFrame(() => focusIntoView(fragmentEditor.current));
+        }}>Volver al fragmento</button>
+      </div>
+      <button className="journey-button primary" type="button"
         disabled={busy || !writable || !status.editable || !edited.trim()}
         onClick={() => void run(async signal => {
           const draftDigest = await digest(JSON.stringify(getDraft()));
@@ -286,16 +332,10 @@ export function CopilotPanel({
             setProblem("Revise el borrador y el límite de 8.000 caracteres antes de insertar.");
             return;
           }
-          setProposal(undefined);
+          reset();
           setNotice("Propuesta insertada en el borrador.");
-        })}>Insertar en el borrador</button>}
+        })}>Insertar en el borrador</button>
     </section>}
-    {undo && <button className="journey-button" type="button" onClick={undo}>Deshacer inserción</button>}
-    {undoConflict && <div role="alert" className="journey-error">
-      La inserción se editó. Revise esos cambios en la nota.
-      <button className="journey-button" type="button" onClick={discardUndo}>Conservar edición</button>
-    </div>}
-    {notice && <p role="status">{notice}</p>}
-    <button className="journey-button quiet" type="button" onClick={() => close(true)}>Volver a la nota</button>
+    <button className="journey-button quiet" type="button" onClick={() => leave(true)}>Volver a la nota</button>
   </aside>;
 }

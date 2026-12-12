@@ -128,7 +128,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   }
 
   const selector = (centers.length > 1 || canCreateCenter) ? <div className="center-selector">
-    {centers.length > 1 && <><label htmlFor="workspace-center">Centro de trabajo</label>
+    {centers.length > 1 && <div className="center-choice"><label htmlFor="workspace-center"><span>Centro de trabajo</span></label>
     <select id="workspace-center" value={center.id} onChange={event => {
       const id = event.currentTarget.value;
       event.currentTarget.value = center.id;
@@ -138,7 +138,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       });
     }}>
       {centers.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}
-    </select></>}
+    </select></div>}
     {canCreateCenter && <button type="button" className="secondary"
       onClick={() => navigate(() => window.location.assign("/configurar-centro"))}>Configurar centro</button>}
   </div> : null;

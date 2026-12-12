@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { dateLabel, explain } from "../../../lib/operations";
+import { ApiError, dateLabel, explain } from "../../../lib/operations";
 import { onForm, useAction } from "../clinical/shared";
 import type { Requester } from "../common";
 import type { Obligation, Receipt } from "../economy";
@@ -67,7 +67,8 @@ export function PatientAccount({ value, error, appointmentId, request, refresh, 
       setReference("");
       refresh();
     } catch (failure) {
-      setFormError(explain(failure));
+      setFormError(failure instanceof ApiError ? explain(failure)
+        : `${explain(failure)} El importe sigue en el formulario. Puede reintentar el envío.`);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -103,7 +104,6 @@ export function PatientAccount({ value, error, appointmentId, request, refresh, 
         </select>
       </label>}
       <Balance obligation={obligation} />
-      {receipts.map(row => <PaymentReceipt key={row.id} receipt={row} obligation={obligation} request={request} refresh={refresh} />)}
       {!formOpen && <button type="button" className="patient-button primary wide" onClick={() => {
         setSelected(obligation.id);
         setFormOpen(true);
@@ -128,6 +128,7 @@ export function PatientAccount({ value, error, appointmentId, request, refresh, 
         <button type="submit" className="patient-button primary" disabled={busy}>Enviar para revisión</button>
         <button type="button" className="patient-button quiet" disabled={busy} onClick={cancel}>Cancelar declaración</button>
       </form>}
+      {receipts.map(row => <PaymentReceipt key={row.id} receipt={row} obligation={obligation} request={request} refresh={refresh} />)}
     </>}
   </>;
 }
@@ -136,10 +137,10 @@ function Balance({ obligation }: { obligation: Obligation }) {
   return <section className="patient-card" aria-label="Saldo de la consulta">
     <p className="patient-muted">{obligation.serviceName} · {dateLabel(obligation.startsAt)}</p>
     <dl className="patient-amounts">
+      <div className="patient-balance"><dt>Saldo pendiente</dt><dd>{portalMoney(obligation.dueMinor, obligation.currency)}</dd></div>
       <div><dt>Valor de la consulta</dt><dd>{portalMoney(obligation.amountMinor, obligation.currency)}</dd></div>
       {obligation.solidarityMinor > 0 && <div><dt>Solidaridad aplicada</dt><dd>{portalMoney(obligation.solidarityMinor, obligation.currency)}</dd></div>}
       <div><dt>Pagos aplicados</dt><dd>{portalMoney(obligation.appliedMinor, obligation.currency)}</dd></div>
-      <div className="patient-balance"><dt>Saldo pendiente</dt><dd>{portalMoney(obligation.dueMinor, obligation.currency)}</dd></div>
     </dl>
   </section>;
 }
@@ -159,6 +160,7 @@ function PaymentReceipt({ receipt, obligation, request, refresh }: {
   return <article className={`patient-card patient-receipt ${receipt.appliedMinor > 0 ? "applied" : "pending"}`}>
     <div role="status">
       <h3>{status}</h3>
+      {!receipt.verifiedAt && <p className="patient-muted">Finanzas recibió la declaración. Puede consultar el estado aquí.</p>}
     </div>
     <dl className="patient-amounts">
       <div><dt>Importe declarado</dt><dd className="patient-number">{portalMoney(receipt.amountMinor, receipt.currency)}</dd></div>

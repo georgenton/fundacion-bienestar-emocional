@@ -112,6 +112,8 @@ La [revisión independiente del bloque 3](docs/18_auditoria_bloque_3.md) corrige
 
 El copiloto dispone de cuatro tareas deterministas que operan sobre un fragmento confirmado en la jornada profesional. Empieza apagado en cada centro y solo se puede habilitar en el ensayo sintético aislado. [Recorrido, autorización y recuperación del copiloto](docs/29_copiloto_por_centro.md)
 
+La revisión visual reúne la nota y la propuesta en escritorio y facilita el regreso al editor en móvil. El portal da prioridad a los datos de la cita y al saldo. [Recorrido de cinco minutos y comprobaciones visuales](docs/30_pulido_visual.md)
+
 ## Cierre de verificación y revisión del piloto
 
 El [cierre del 30 de noviembre](docs/21_cierre_verificacion_staging.md) promueve y verifica en staging las correcciones del bloque 4. Restaura en aislamiento una copia operativa descargada de R2, ejecuta los ejercicios operativos y corrige que una cuenta desactivada pudiera abrir una sesión nueva del proveedor. La [matriz de salida](docs/22_matriz_salida_piloto.md) deja preparada la revisión con David: recorrido, criterios, responsables por función y decisiones pendientes. Los [guiones](docs/23_guiones_video_y_operacion.md) cubren el ensayo real de video, todavía sin cuentas autorizadas, y la respuesta operativa. **El piloto no está abierto**: falta la aceptación institucional.

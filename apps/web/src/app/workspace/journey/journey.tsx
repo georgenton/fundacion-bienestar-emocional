@@ -42,12 +42,12 @@ export function Journey({ request, guard, home, centerName, copilotTrial }: {
   useImperativeHandle(home, () => showDay);
   return selection ? <Consultation key={selection.appointment.id} appointment={selection.appointment}
     resumeDraft={selection.resumeDraft} request={request} guard={guard} onBack={showDay} centerName={centerName} copilotTrial={copilotTrial} />
-    : <Day key={`${day}-${refresh}`} day={day} request={request} centerName={centerName}
+    : <Day key={`${day}-${refresh}`} day={day} request={request}
       setDay={setDay} open={(appointment, resumeDraft) => setSelection({ appointment, resumeDraft })} />;
 }
 
-function Day({ request, day, setDay, open, centerName }: {
-  request: Requester; day: string; centerName: string;
+function Day({ request, day, setDay, open }: {
+  request: Requester; day: string;
   setDay: (day: string) => void; open: (appointment: JourneyAppointment, resumeDraft: boolean) => void;
 }) {
   const query = new URLSearchParams({
@@ -66,11 +66,10 @@ function Day({ request, day, setDay, open, centerName }: {
   return <section className="journey-day">
     <div className="journey-page-heading">
       <div>
-        <p className="journey-kicker">{centerName}</p>
         <h1>Mi jornada</h1>
         <p className="journey-muted">{longDay.format(new Date(toInstant(`${day}T12:00:00`)))}
           {day === localDay() && <> · <time className="journey-clock">{clockLabel(new Date(now).toISOString())}</time></>}
-          {appointments && <> · {appointments.length} {appointments.length === 1 ? "cita" : "citas"}</>}</p>
+        </p>
       </div>
       <div className="journey-actions" aria-label="Cambiar día">
         <button className="journey-button compact" type="button" onClick={() => setDay(moveDay(day, -1))}>Día anterior</button>
