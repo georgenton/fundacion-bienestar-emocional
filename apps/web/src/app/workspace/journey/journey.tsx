@@ -26,9 +26,9 @@ const longDay = new Intl.DateTimeFormat("es-EC", {
   dateStyle: "full", timeZone: timezone,
 });
 
-export function Journey({ request, guard, home, centerName }: {
+export function Journey({ request, guard, home, centerName, copilotTrial }: {
   request: Requester; guard: RefObject<Navigate | null>; home: RefObject<(() => void) | null>;
-  centerName: string;
+  centerName: string; copilotTrial: boolean;
 }) {
   const [day, setDay] = useState(localDay);
   const [selection, setSelection] = useState<{ appointment: JourneyAppointment; resumeDraft: boolean }>();
@@ -41,7 +41,7 @@ export function Journey({ request, guard, home, centerName }: {
 
   useImperativeHandle(home, () => showDay);
   return selection ? <Consultation key={selection.appointment.id} appointment={selection.appointment}
-    resumeDraft={selection.resumeDraft} request={request} guard={guard} onBack={showDay} centerName={centerName} />
+    resumeDraft={selection.resumeDraft} request={request} guard={guard} onBack={showDay} centerName={centerName} copilotTrial={copilotTrial} />
     : <Day key={`${day}-${refresh}`} day={day} request={request} centerName={centerName}
       setDay={setDay} open={(appointment, resumeDraft) => setSelection({ appointment, resumeDraft })} />;
 }

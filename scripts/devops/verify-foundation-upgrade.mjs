@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ const migrations = join(root, "database/migrations");
 const upgradeName = "202612090001_foundation_center";
 const isolationName = "202612110001_center_isolation";
 const setupName = "202612110002_center_setup";
+const copilotName = "202612110003_center_copilot";
 const upgradeDatabase = "fbe_foundation_upgrade";
 const returnDatabase = "fbe_foundation_return";
 const container = `fbe-foundation-rehearsal-${randomUUID()}`;
@@ -21,6 +22,8 @@ const authKey = randomBytes(32).toString("hex");
 const center = "291b5cb7-32dc-48a1-8988-538059a1bccb";
 const hash = data => createHash("sha256").update(data).digest("hex");
 const temp = await mkdtemp(join(tmpdir(), "fbe-foundation-"));
+const trial = process.argv.includes("--trial");
+const preview = process.argv.includes("--preview");
 let phase = "select-local-docker-context";
 let started = false;
 let dockerPrefix = [];
@@ -35,6 +38,22 @@ function execute(command, args, options = {}) {
 function output(result) {
   if (result.status !== 0) throw new Error(result.stderr.toString().trim() || "Command failed");
   return result.stdout;
+}
+
+async function interactiveTrial(env) {
+  const child = spawn(process.execPath, ["scripts/verify-center-trial.mjs"], { cwd: root, env, stdio: "inherit" });
+  const stop = () => child.kill("SIGTERM");
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", code => code === 0 ? resolve() : reject(new Error("El ensayo interactivo terminó antes de tiempo")));
+    });
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
 }
 
 const docker = (args, options) => execute("docker", [...dockerPrefix, ...args], options);
@@ -53,14 +72,15 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false, normalizeSetup = false) {
+function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false) {
   // At schema 8 the trial flag and global identity audit are already part of
   // the baseline. Only columns and tables introduced in 9 may be omitted.
-  const base = normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
+  const base = exact || normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
   const invitationRow = normalizeSetup
     ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
-  const excluded = ["_prisma_migrations", "CenterSetup", "CenterProvisioner"];
-  if (!normalizeSetup) excluded.push("GlobalIdentityEvent");
+  const excluded = ["_prisma_migrations", "CenterCopilot"];
+  if (!exact) excluded.push("CenterSetup", "CenterProvisioner");
+  if (!exact && !normalizeSetup) excluded.push("GlobalIdentityEvent");
   if (!compareCenters) excluded.push("Center", "CenterMembership");
   return pg(database, [], `
     SELECT format($check$
@@ -155,6 +175,8 @@ function verifyCenterPrivileges(database = upgradeDatabase) {
 }
 
 try {
+  assert(!preview || (trial && process.stdin.isTTY && process.env.CI !== "true" && process.env.GITHUB_ACTIONS !== "true"),
+    "La vista interactiva requiere --trial y una terminal local");
   const context = output(execute("docker", ["context", "show"])).toString().trim();
   dockerPrefix = ["--context", context];
   const endpoint = runDocker(["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"]).toString().trim();
@@ -311,7 +333,12 @@ try {
   assert.equal(beforeSetup.find(row => row.table === "GlobalIdentityEvent")?.rows, 1);
   assert.equal(beforeSetup.length, before.length + 3);
   const isolationArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  const setupDirectory = join(temp, "setup");
+  await cp(isolationDirectory, setupDirectory, { recursive: true });
+  await cp(join(migrations, setupName), join(setupDirectory, setupName), { recursive: true });
+  const setupConfig = join(temp, "setup.config.mjs");
+  await selectMigrations(setupDirectory, setupConfig);
+  output(migrate(setupConfig, upgradeDatabase));
   const configured = appliedMigrations(upgradeDatabase);
   assert.deepEqual(configured.slice(0, -1), isolated);
   assert.equal(configured.at(-1).split(":")[0], setupName);
@@ -363,7 +390,7 @@ try {
     END $acl$;
     ROLLBACK;
   `);
-  output(migrate(config, upgradeDatabase));
+  output(migrate(setupConfig, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), configured);
 
   phase = "restore-eight-migration-isolation";
@@ -378,6 +405,56 @@ try {
   const isolationFiles = join(temp, "restored-isolation-attachments");
   await cp(archivedFiles, isolationFiles, { recursive: true });
   await verifyFiles(isolationFiles, manifest);
+
+  phase = "upgrade-nine-to-copilot-and-restore-nine";
+  // The ACL challenge above is rolled back. Retain a synthetic owner and
+  // provisioner in the schema 9 archive so empty tables cannot pass the check.
+  pg(upgradeDatabase, [], `
+    INSERT INTO "CenterProvisioner" ("accountId")
+      SELECT id FROM "UserAccount" WHERE "authUserId" = 'profesional';
+    INSERT INTO "CenterSetup" ("centerId", "ownerId", "brandName", "brandColor", fingerprint)
+      SELECT '${center}', "accountId", 'Fundación de ensayo', '#225d70', repeat('b', 64) FROM "CenterProvisioner";
+  `);
+  const beforeCopilot = snapshot(upgradeDatabase, true, false, true);
+  assert.equal(beforeCopilot.length, beforeSetup.length + 2);
+  for (const table of ["CenterSetup", "CenterProvisioner"]) {
+    assert.equal(beforeCopilot.find(row => row.table === table)?.rows, 1);
+  }
+  const setupArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const copilot = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(copilot.slice(0, -1), configured);
+  assert.equal(copilot.at(-1).split(":")[0], copilotName);
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true), beforeCopilot);
+  assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCopilot"'), "0");
+  const defaultsAndPrivileges = pg(upgradeDatabase, [], `
+    BEGIN;
+    SET LOCAL ROLE fbe_runtime;
+    SET LOCAL fbe.center_id = '${center}';
+    INSERT INTO "CenterCopilot" ("centerId") VALUES ('${center}')
+      RETURNING NOT (enabled OR prepare OR organize OR review OR question OR history) AND version = 1;
+    SELECT has_table_privilege(current_user, 'public."CenterCopilot"', 'UPDATE')
+      AND NOT has_table_privilege(current_user, 'public."CenterCopilot"', 'DELETE, TRUNCATE');
+    ROLLBACK;
+  `);
+  assert.equal(defaultsAndPrivileges, "t\nt");
+  assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCopilot"'), "0");
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  assert.deepEqual(fileManifest(upgradeDatabase), manifest);
+  await verifyFiles(attachments, manifest);
+  output(migrate(config, upgradeDatabase));
+  assert.deepEqual(appliedMigrations(upgradeDatabase), copilot);
+  const setupReturn = "fbe_setup_nine_return";
+  runDocker(["exec", container, "createdb", "-U", user, setupReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", setupReturn], { input: setupArchive });
+  assert.deepEqual(appliedMigrations(setupReturn), configured);
+  assert.deepEqual(snapshot(setupReturn, true, false, true), beforeCopilot);
+  assert.equal(sql(setupReturn, `SELECT to_regclass('public."CenterCopilot"') IS NULL`), "t");
+  assert.deepEqual(readLedger(setupReturn), legacyLedger);
+  assert.deepEqual(fileManifest(setupReturn), manifest);
+  const setupFiles = join(temp, "restored-setup-attachments");
+  await cp(archivedFiles, setupFiles, { recursive: true });
+  await verifyFiles(setupFiles, manifest);
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -444,7 +521,7 @@ try {
   assert.equal(sql(returnDatabase, `SELECT to_regclass('public."Center"') IS NULL`), "t");
   assert.deepEqual(appliedMigrations(returnDatabase), previousHistory);
 
-  if (process.argv.includes("--trial")) {
+  if (trial) {
     phase = "two-center-postgresql-and-chromium";
     const trialDatabase = "fbe_center_trial";
     runDocker(["exec", container, "createdb", "-U", user, trialDatabase]);
@@ -461,11 +538,12 @@ try {
       WEB_ORIGIN: process.env.FBE_TRIAL_WEB_ORIGIN ?? "http://localhost:3000",
       BETTER_AUTH_URL: process.env.FBE_TRIAL_API_ORIGIN ?? "http://localhost:3001",
       FBE_FIXTURE_DIRECTORY: temp,
+      FBE_COPILOT_PREVIEW: preview ? "true" : "false",
     };
     output(execute("pnpm", ["exec", "tsx", "database/seed.ts"],
       { env: { ...trialEnv, ALLOW_SYNTHETIC_SEED: "true" } }));
-    const tested = execute(process.execPath, ["scripts/verify-center-trial.mjs"], { env: trialEnv, timeout: 240_000 });
-    output(tested);
+    if (preview) await interactiveTrial(trialEnv);
+    else output(execute(process.execPath, ["scripts/verify-center-trial.mjs"], { env: trialEnv, timeout: 240_000 }));
   }
 
   console.log(JSON.stringify({
@@ -478,7 +556,10 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
-    twoCenterChromiumVerified: process.argv.includes("--trial"),
+    copilotMigrations: copilot.length, returnedFromCopilot: configured.length, reconciledSetupTables: beforeCopilot.length,
+    setupOwnerAndGrantReconciled: true, copilotRuntimePrivilegesVerified: true,
+    copilotInitiallyOff: true, copilotChromiumVerified: trial,
+    twoCenterChromiumVerified: trial && !preview,
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
   }, null, 2));
 } catch (error) {

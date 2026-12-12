@@ -157,6 +157,19 @@ model Center {
   professionalAbsences ProfessionalAbsence[]
   reminderPreferences ReminderPreference[]
   setup CenterSetup?
+  copilot CenterCopilot?
+}
+
+model CenterCopilot {
+  centerId String @id @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  enabled Boolean @default(false)
+  prepare Boolean @default(false)
+  organize Boolean @default(false)
+  review Boolean @default(false)
+  question Boolean @default(false)
+  history Boolean @default(false)
+  version Int @default(1)
 }
 
 model CenterProvisioner {

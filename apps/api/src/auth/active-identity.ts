@@ -21,5 +21,5 @@ export async function activeIdentity(request: Request) {
   const enrolled = session.user.twoFactorEnabled === true;
   const verified = hasVerifiedMfa(session);
   if (enrolled && !verified) throw new ForbiddenException({ code: "MFA_VERIFICATION_REQUIRED" });
-  return { ...account, email: session.user.email, name: session.user.name, enrolled, verified };
+  return { ...account, email: session.user.email, name: session.user.name, enrolled, verified, sessionId: session.session.id };
 }

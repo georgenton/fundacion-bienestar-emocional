@@ -67,7 +67,7 @@ export async function assertCenterRuntime() {
         'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote',
         'NoteReview', 'ClinicalAddendum', 'PracticeChange', 'PracticeActivity', 'AttachmentShare',
         'InformationRequest', 'Obligation', 'PaymentApplication', 'SolidarityAward', 'PaymentRefund',
-        'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment'
+        'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment', 'CenterCopilot'
       ]) AS relation, ARRAY['center_scope:*'] AS policies
       UNION ALL SELECT 'CenterMembership', ARRAY['membership_provision:a', 'membership_resolution:r']
     )
