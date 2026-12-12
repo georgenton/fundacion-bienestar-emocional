@@ -2,6 +2,8 @@
 
 Cuarta entrega del [issue #39](https://github.com/georgenton/fundacion-bienestar-emocional/issues/39), sobre `ebf46df5d5dc8bf343055bcf933667fb10e6add2`. El segundo centro funciona en el ensayo sintético de loopback con PostgreSQL desechable. En la configuración ordinaria, el servidor solo admite Fundación.
 
+La quinta entrega incorpora el alta y la vinculación verificada dentro de esa misma barrera. [Configuración y vinculación](28_configuracion_y_vinculacion.md)
+
 ## Límites de autorización
 
 - Better Auth conserva una sesión y MFA globales. El servidor consulta el directorio de membresías activas y resuelve la ficha, roles y capacidades del centro seleccionado en cada petición. Una sola opción abre directamente. Varias opciones requieren seleccionar un centro. La API usa `X-FBE-Center` como solicitud de ámbito.

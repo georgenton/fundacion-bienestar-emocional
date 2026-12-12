@@ -17,16 +17,19 @@ import { Journey } from "./journey/journey";
 import type { Navigate } from "./journey/consultation";
 import { JourneyShell } from "./journey/shell";
 import type { CenterOption } from "./center-workspace";
+import { CenterTeam } from "./team";
+import { centerMark } from "./appearance";
 
-type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders";
+type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { services: [], professionals: [], timezone: "America/Guayaquil" };
 
-export function Workspace({ onSessionError, signOut, name, center, centers, switchCenter, paymentAttempts }: {
+export function Workspace({ onSessionError, signOut, name, center, centers, switchCenter, paymentAttempts, initialAgenda, trial, canCreateCenter }: {
   onSessionError: (code: string) => void; signOut: () => void; name: string;
   center: CenterOption; centers: readonly CenterOption[]; switchCenter: (id: string) => void;
   paymentAttempts: () => Map<string, string>;
+  initialAgenda: boolean; trial?: boolean; canCreateCenter?: boolean;
 }) {
   const guard = useRef<Navigate | null>(null);
   const journeyHome = useRef<(() => void) | null>(null);
@@ -70,7 +73,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
         const actor = await request<SessionScope>("me", undefined, controller.signal);
         if (controller.signal.aborted) return;
         setScope(actor);
-        setPane(patientOnly(actor) ? "patient-appointment" : actor.roleCodes.includes("PROFESSIONAL") ? "journey"
+        const hasAgenda = actor.capabilities.includes("agenda:manage") || actor.roleCodes.includes("PROFESSIONAL");
+        setPane(patientOnly(actor) ? "patient-appointment" : initialAgenda && hasAgenda ? "agenda" : actor.roleCodes.includes("PROFESSIONAL") ? "journey"
           : actor.capabilities.includes("person:manage") ? "people" : "cases");
         const [visible, configuration] = await Promise.all([
           request<CaseSummary[]>("cases", undefined, controller.signal),
@@ -88,7 +92,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     }
     void load();
     return () => controller.abort();
-  }, [request]);
+  }, [request, initialAgenda]);
 
   const reloadCatalog = async () => setCatalog(await request<Catalog>("agenda/catalog"));
   const canManageAgenda = scope?.capabilities.includes("agenda:manage") ?? false;
@@ -100,6 +104,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   const patient = scope?.roleCodes.includes("PATIENT") ?? false;
   const economy = patient || scope?.roleCodes.includes("PROFESSIONAL") || scope?.capabilities.includes("finance:register");
   const practices = coordinator || scope?.roleCodes.some(role => ["SUPERVISOR", "INTERN"].includes(role));
+  const canInvite = trial && scope?.capabilities.includes("account:invite");
+  const brand = center.setup?.brandName ?? center.name;
 
   async function selectPane(next: Pane, bookingCase = "") {
     setMessage("");
@@ -120,8 +126,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     else next();
   }
 
-  const selector = centers.length > 1 ? <div className="center-selector">
-    <label htmlFor="workspace-center">Centro de trabajo</label>
+  const selector = (centers.length > 1 || canCreateCenter) ? <div className="center-selector">
+    {centers.length > 1 && <><label htmlFor="workspace-center">Centro de trabajo</label>
     <select id="workspace-center" value={center.id} onChange={event => {
       const id = event.currentTarget.value;
       event.currentTarget.value = center.id;
@@ -131,11 +137,14 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       });
     }}>
       {centers.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}
-    </select>
+    </select></>}
+    {canCreateCenter && <button type="button" className="secondary"
+      onClick={() => navigate(() => window.location.assign("/configurar-centro"))}>Configurar centro</button>}
   </div> : null;
 
   const sessionHeader = <header className="workspace-title">
-    <div><p className="eyebrow">{center.name}</p><h1>Personas, casos y agenda</h1></div>
+    <div>{center.setup && <span className="trial-monogram center-monogram" style={{ borderColor: center.setup.brandColor }}>{centerMark(brand)}</span>}
+      <p className="eyebrow">{brand}</p><h1>Personas, casos y agenda</h1></div>
     <div className="session"><span>{name}</span><button type="button" className="secondary" onClick={() => navigate(signOut)}>Cerrar sesión</button></div>
   </header>;
   if (!scope) return <>{sessionHeader}
@@ -152,10 +161,11 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     ...(economy ? [["economy", "Economía"]] as [Pane, string][] : []),
     ...(patient ? [["reminders", "Recordatorios"]] as [Pane, string][] : []),
     ...(canConfigure ? [["catalog", "Configuración"]] as [Pane, string][] : []),
+    ...(canInvite ? [["team", "Equipo"]] as [Pane, string][] : []),
   ];
 
   const content = <>
-      {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} centerName={center.name} /> : null}
+      {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} centerName={brand} /> : null}
       {message ? <p className="message" role="alert">{message}</p> : null}
       {pane === "people" && canSeePeople ? <People request={request} catalog={catalog} book={id => void selectPane("agenda", id)}
         canRevoke={scope.capabilities.includes("account:disable")} /> : null}
@@ -167,6 +177,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
+      {pane === "team" && canInvite ? <CenterTeam request={request} finance={scope.capabilities.includes("finance:grant")} /> : null}
   </>;
 
   if (patientOnly(scope)) return <PatientPortal request={request} accountId={scope.accountId} paymentAttempts={paymentAttempts}

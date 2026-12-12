@@ -66,7 +66,8 @@ async function bootstrap(): Promise<void> {
   const config = loadConfig();
   const app = await createApp();
   const loopback = new URL(config.authUrl).hostname === "[::1]" ? "::1" : "127.0.0.1";
-  await app.listen(config.apiPort, centerTrialEnabled() ? loopback : "0.0.0.0");
+  const localOnly = centerTrialEnabled() || process.env.FBE_LOOPBACK_ONLY === "true";
+  await app.listen(config.apiPort, localOnly ? loopback : "0.0.0.0");
 }
 
 if (process.env.NODE_ENV !== "test") {

@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, explain } from "../../lib/operations";
+import { ExistingAccount } from "./existing-account";
 
 export default function Activate() {
   const [token, setToken] = useState("");
@@ -11,6 +12,9 @@ export default function Activate() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [activated, setActivated] = useState(false);
+  const [canLink, setCanLink] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
 
   useEffect(() => {
     // Keep the initial invitation out of referrers and the browser history.
@@ -21,6 +25,7 @@ export default function Activate() {
     if (value) {
       setToken(value);
       setCenter(fragment.get("center") ?? undefined);
+      setCanLink(fragment.get("join") === "1");
       window.history.replaceState(null, "", location.pathname);
     }
     setReady(true);
@@ -54,16 +59,20 @@ export default function Activate() {
     <main>
       <div className="environment">ENTORNO DE PRUEBAS · DATOS SINTÉTICOS · NO APTO PARA PACIENTES</div>
       <section className="panel auth-panel">
-        <h1 className="auth-heading">Activar mi cuenta</h1>
-        {ready && token ? (
+        <h1 className="auth-heading">{linking ? "Aceptar una invitación" : "Activar mi cuenta"}</h1>
+        {ready && token && linking ? <ExistingAccount token={token} center={center} onEnrolling={setEnrolling} /> : ready && token ? (
           <form onSubmit={activate}>
             <label>Nueva contraseña<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
             <label>Repetir contraseña<input name="repeat" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
             <button disabled={busy}>Activar cuenta</button>
           </form>
         ) : ready && !activated ? <p>Abra el enlace de activación de la invitación sintética.</p> : null}
+        {canLink && token && !enrolling && <button type="button" className="secondary" disabled={busy}
+          onClick={() => { setMessage(""); setLinking(value => !value); }}>
+          {linking ? "Crear una cuenta nueva" : "Usar mi cuenta existente"}
+        </button>}
         {message ? <p className="message" role="status">{message}</p> : null}
-        <p><Link href="/">Ir a inicio de sesión</Link></p>
+        {!enrolling && <p><Link href="/">Ir a inicio de sesión</Link></p>}
       </section>
     </main>
   );

@@ -54,7 +54,8 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
       <header className="patient-header">
         <div className="patient-brand">
           {center.slug === "fundacion" && <img src="/fundacion/colibri.png" alt="" width={40} height={40} />}
-          <p className={center.slug === "fundacion" ? undefined : "trial-mark"}>{center.name}</p>
+          <p className={center.slug === "fundacion" ? undefined : "trial-mark"}
+            style={center.setup ? { borderColor: center.setup.brandColor } : undefined}>{center.setup?.brandName ?? center.name}</p>
           <span className="patient-avatar" aria-hidden="true">{initials(name)}</span>
         </div>
         <div className="patient-session"><strong>{name}</strong>

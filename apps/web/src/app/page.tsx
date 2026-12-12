@@ -2,13 +2,16 @@
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { SecondFactorChallenge, SecondFactorEnrollment } from "./second-factor";
 import { CenterWorkspace } from "./workspace/center-workspace";
 
 export default function Home() {
   const { data: session, isPending } = authClient.useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [totp, setTotp] = useState("");
+  // Better Auth rotates the session after enrollment. Keep the recovery step
+  // mounted for that same user until they explicitly finish.
+  const [enrollingFor, setEnrollingFor] = useState<string>();
   const [needsSecondFactor, setNeedsSecondFactor] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -20,7 +23,6 @@ export default function Home() {
     setMessage("");
     setBlocked(null);
     setNeedsSecondFactor(false);
-    setTotp("");
     setPassword("");
   }, [sessionKey]);
 
@@ -32,11 +34,11 @@ export default function Home() {
       setNeedsSecondFactor(true);
       setMessage("Verifique el segundo factor para continuar.");
     } else if (code === "MFA_ENROLLMENT_REQUIRED") {
-      setMessage("La cuenta de personal requiere inscribir el segundo factor.");
+      setEnrollingFor(session?.user.id);
     } else {
       setMessage("La sesión ya no está activa. Cierre sesión e ingrese de nuevo.");
     }
-  }, []);
+  }, [session?.user.id]);
 
   async function signIn(event: FormEvent) {
     event.preventDefault();
@@ -60,29 +62,9 @@ export default function Home() {
     }
   }
 
-  async function verifySecondFactor(event: FormEvent) {
-    event.preventDefault();
-    setMessage("");
-    setSubmitting(true);
-    try {
-      const result = await authClient.twoFactor.verifyTotp({ code: totp, trustDevice: false });
-      if (result.error) {
-        setMessage("El código no fue aceptado.");
-        return;
-      }
-      setNeedsSecondFactor(false);
-      setBlocked(null);
-      setTotp("");
-    } catch {
-      setMessage("No fue posible conectar. Intente nuevamente.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   async function signOut() {
+    setEnrollingFor(undefined);
     setPassword("");
-    setTotp("");
     setNeedsSecondFactor(false);
     setMessage("");
     setSigningOut(true);
@@ -96,12 +78,13 @@ export default function Home() {
     }
   }
 
-  const workspaceActive = sessionKey && !needsSecondFactor && !blocked;
+  const enrolling = session && enrollingFor === session.user.id;
+  const workspaceActive = sessionKey && !needsSecondFactor && !blocked && !enrolling;
 
   return (
     <main>
       <div className="environment">ENTORNO DE PRUEBAS · DATOS SINTÉTICOS · NO APTO PARA PACIENTES</div>
-      {!workspaceActive && <header className={session ? "workspace-title" : "hero"}>
+      {!workspaceActive && !enrolling && <header className={session ? "workspace-title" : "hero"}>
         <div><p className="eyebrow">Fundación para el Bienestar Emocional</p>
           <h1>Personas, casos y agenda</h1></div>
         {session ? <div className="session">
@@ -109,7 +92,13 @@ export default function Home() {
           <button type="button" className="secondary" onClick={signOut} disabled={signingOut}>Cerrar sesión</button>
         </div> : null}
       </header>}
-      {!session || needsSecondFactor || message || isPending ? (
+      {enrolling ? (
+        <section className="panel auth-panel">
+          <p>Su cuenta de personal requiere un segundo factor para entrar.</p>
+          <SecondFactorEnrollment done="He guardado mis códigos" cancel="Cerrar sesión" onCancel={() => void signOut()}
+            onSaved={() => { setEnrollingFor(undefined); setBlocked(null); setMessage(""); }} />
+        </section>
+      ) : !session || needsSecondFactor || message || isPending ? (
         <section className="panel auth-panel">
           {isPending ? <p role="status">Comprobando sesión…</p> : null}
           {!isPending && !session && !needsSecondFactor ? (
@@ -122,14 +111,11 @@ export default function Home() {
               <button type="submit" disabled={submitting}>Iniciar sesión</button>
             </form>
           ) : null}
-          {needsSecondFactor ? (
-            <form onSubmit={verifySecondFactor}>
-              <h2>Segundo factor</h2>
-              <label>Código TOTP<input inputMode="numeric" autoComplete="one-time-code" value={totp}
-                onChange={event => setTotp(event.target.value)} required /></label>
-              <button type="submit" disabled={submitting}>Verificar</button>
-            </form>
-          ) : null}
+          {needsSecondFactor && <SecondFactorChallenge onVerified={() => {
+            setNeedsSecondFactor(false);
+            setBlocked(null);
+            setMessage("");
+          }} />}
           {message ? <p className="message" role="alert">{message}</p> : null}
           {blocked === "CENTER_MEMBERSHIP_REQUIRED" && session && <button type="button" onClick={() => {
             setMessage("");

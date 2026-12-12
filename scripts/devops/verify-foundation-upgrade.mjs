@@ -10,6 +10,7 @@ const root = resolve(import.meta.dirname, "../..");
 const migrations = join(root, "database/migrations");
 const upgradeName = "202612090001_foundation_center";
 const isolationName = "202612110001_center_isolation";
+const setupName = "202612110002_center_setup";
 const upgradeDatabase = "fbe_foundation_upgrade";
 const returnDatabase = "fbe_foundation_return";
 const container = `fbe-foundation-rehearsal-${randomUUID()}`;
@@ -52,18 +53,24 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false) {
-  const row = compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
-  const excluded = compareCenters ? "'_prisma_migrations', 'GlobalIdentityEvent'" :
-    "'_prisma_migrations', 'Center', 'CenterMembership', 'GlobalIdentityEvent'";
+function snapshot(database, compareCenters = false, normalizeSetup = false) {
+  // At schema 8 the trial flag and global identity audit are already part of
+  // the baseline. Only columns and tables introduced in 9 may be omitted.
+  const base = normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
+  const invitationRow = normalizeSetup
+    ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
+  const excluded = ["_prisma_migrations", "CenterSetup", "CenterProvisioner"];
+  if (!normalizeSetup) excluded.push("GlobalIdentityEvent");
+  if (!compareCenters) excluded.push("Center", "CenterMembership");
   return pg(database, [], `
     SELECT format($check$
       SELECT jsonb_build_object('table', %L, 'rows', count(*), 'sha256',
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
-      FROM (SELECT ${row} AS row_data FROM public.%I t) rows;
-    $check$, tablename, tablename)
+      FROM (SELECT %s AS row_data FROM public.%I t) rows;
+    $check$, tablename, CASE WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
+      ELSE '${base.replaceAll("'", "''")}' END, tablename)
     FROM pg_tables WHERE schemaname = 'public'
-      AND tablename NOT IN (${excluded})
+      AND tablename NOT IN (${excluded.map(name => `'${name}'`).join(", ")})
     ORDER BY tablename
     \\gexec
   `).split("\n").map(line => JSON.parse(line));
@@ -186,7 +193,7 @@ try {
     await cp(join(migrations, name), join(legacyDirectory, name), { recursive: true });
   }
   const legacyConfig = join(temp, "prisma.config.mjs");
-  const selectMigrations = directory => writeFile(legacyConfig,
+  const selectMigrations = (directory, configPath = legacyConfig) => writeFile(configPath,
     `export default {schema:${JSON.stringify(join(root, "database/schema.prisma"))},
     migrations:{path:${JSON.stringify(directory)}}, datasource:{url:process.env.DATABASE_URL}};`);
   await selectMigrations(legacyDirectory);
@@ -255,8 +262,13 @@ try {
   phase = "capture-and-upgrade-foundation-to-isolation";
   const beforeIsolation = snapshot(upgradeDatabase, true);
   const foundationArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  const isolationDirectory = join(temp, "isolation");
+  await cp(foundationDirectory, isolationDirectory, { recursive: true });
+  await cp(join(migrations, isolationName), join(isolationDirectory, isolationName), { recursive: true });
+  const isolationConfig = join(temp, "isolation.config.mjs");
+  await selectMigrations(isolationDirectory, isolationConfig);
   const config = join(root, "prisma.config.ts");
-  output(migrate(config, upgradeDatabase));
+  output(migrate(isolationConfig, upgradeDatabase));
   const isolated = appliedMigrations(upgradeDatabase);
   assert.deepEqual(isolated.slice(0, -1), applied);
   assert.equal(isolated.at(-1).split(":")[0], isolationName);
@@ -264,7 +276,7 @@ try {
   assert.deepEqual(snapshot(upgradeDatabase, true), beforeIsolation);
   assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
   await verifyFiles(attachments, fileManifest(upgradeDatabase));
-  output(migrate(config, upgradeDatabase));
+  output(migrate(isolationConfig, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), isolated);
 
   phase = "restore-seven-migration-foundation";
@@ -285,11 +297,87 @@ try {
     SELECT id, "supervisorId", 2, gen_random_uuid(), "supervisorId", state, false, 'Ensayo huérfano'
     FROM "Practice"
   `);
-  assert.notEqual(migrate(config, foundationReturn).status, 0);
+  assert.notEqual(migrate(isolationConfig, foundationReturn).status, 0);
   assert.equal(sql(foundationReturn, `SELECT to_regclass('public."GlobalIdentityEvent"') IS NULL`), "t");
   assert.equal(sql(foundationReturn, `SELECT count(*) FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'Center' AND column_name = 'trialOnly'`), "0");
   assert.deepEqual(appliedMigrations(foundationReturn), applied);
+
+  phase = "upgrade-eight-to-center-setup-and-reconcile";
+  sql(upgradeDatabase, `INSERT INTO "GlobalIdentityEvent" ("actorId", "targetId", action)
+    SELECT a.id, t.id, 'SYNTHETIC_ACCOUNT_DISABLE' FROM "UserAccount" a CROSS JOIN "UserAccount" t
+    WHERE a."authUserId" = 'profesional' AND t."authUserId" = 'pasante'`);
+  const beforeSetup = snapshot(upgradeDatabase, true, true);
+  assert.equal(beforeSetup.find(row => row.table === "GlobalIdentityEvent")?.rows, 1);
+  assert.equal(beforeSetup.length, before.length + 3);
+  const isolationArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const configured = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(configured.slice(0, -1), isolated);
+  assert.equal(configured.at(-1).split(":")[0], setupName);
+  assert.deepEqual(snapshot(upgradeDatabase, true, true), beforeSetup);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  assert.deepEqual(fileManifest(upgradeDatabase), manifest);
+  await verifyFiles(attachments, manifest);
+  assert.equal(sql(upgradeDatabase, `SELECT (SELECT count(*) FROM "CenterProvisioner")
+    + (SELECT count(*) FROM "CenterSetup") + (SELECT count(*) FROM "AccountInvitation"
+      WHERE "revokedAt" IS NOT NULL OR "acceptedById" IS NOT NULL OR "requestKey" IS NOT NULL OR fingerprint IS NOT NULL)`), "0");
+  const otherCenter = randomUUID();
+  pg(upgradeDatabase, [], `
+    BEGIN;
+    INSERT INTO "Center" (id, slug, name, kind, status, "trialOnly")
+      VALUES ('${otherCenter}', 'contraste', 'Centro de contraste', 'INDEPENDENT_CENTER', 'ACTIVE', true);
+    INSERT INTO "CenterSetup" ("centerId", "ownerId", "brandName", "brandColor", fingerprint)
+      SELECT '${center}', id, 'Ensayo', '#225d70', repeat('a', 64) FROM "UserAccount" WHERE "authUserId" = 'profesional';
+    SET LOCAL ROLE fbe_runtime;
+    DO $acl$
+    DECLARE command text;
+      responsible uuid := (SELECT id FROM "UserAccount" WHERE "authUserId" = 'profesional');
+    BEGIN
+      PERFORM set_config('fbe.center_id', '${center}', true);
+      IF fbe_center_member_removable(responsible) IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'The local owner must be protected';
+      END IF;
+      IF fbe_revoke_center_membership(responsible) IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'The owner membership cannot be revoked through the database function';
+      END IF;
+      PERFORM set_config('fbe.center_id', '${otherCenter}', true);
+      IF fbe_center_member_removable(responsible) IS DISTINCT FROM true
+        OR fbe_center_member_removable(gen_random_uuid()) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'The owner check must not distinguish external and unknown accounts';
+      END IF;
+      FOREACH command IN ARRAY ARRAY[
+        $sql$INSERT INTO "CenterProvisioner" SELECT id FROM "UserAccount" LIMIT 1$sql$,
+        $sql$UPDATE "CenterSetup" SET "brandName" = 'Fuera de alcance'$sql$,
+        $sql$SELECT "ownerId" FROM "CenterSetup"$sql$,
+        $sql$SELECT fingerprint FROM "CenterSetup"$sql$,
+        $sql$SELECT fbe_setup_center(gen_random_uuid(), 'centro-no-autorizado', 'Ensayo',
+          'PRIVATE_PRACTICE'::"CenterKind", 'Ensayo', '#225d70', repeat('a', 64), true)$sql$
+      ] LOOP
+        BEGIN
+          EXECUTE command;
+          RAISE EXCEPTION 'Unexpected setup privilege: %', command;
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+      END LOOP;
+    END $acl$;
+    ROLLBACK;
+  `);
+  output(migrate(config, upgradeDatabase));
+  assert.deepEqual(appliedMigrations(upgradeDatabase), configured);
+
+  phase = "restore-eight-migration-isolation";
+  const isolationReturn = "fbe_isolation_eight_return";
+  runDocker(["exec", container, "createdb", "-U", user, isolationReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", isolationReturn], { input: isolationArchive });
+  assert.deepEqual(appliedMigrations(isolationReturn), isolated);
+  assert.deepEqual(snapshot(isolationReturn, true, true), beforeSetup);
+  assert.equal(sql(isolationReturn, `SELECT to_regclass('public."CenterSetup"') IS NULL`), "t");
+  assert.deepEqual(readLedger(isolationReturn), legacyLedger);
+  assert.deepEqual(fileManifest(isolationReturn), manifest);
+  const isolationFiles = join(temp, "restored-isolation-attachments");
+  await cp(archivedFiles, isolationFiles, { recursive: true });
+  await verifyFiles(isolationFiles, manifest);
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -376,7 +464,7 @@ try {
     };
     output(execute("pnpm", ["exec", "tsx", "database/seed.ts"],
       { env: { ...trialEnv, ALLOW_SYNTHETIC_SEED: "true" } }));
-    const tested = execute(process.execPath, ["scripts/verify-center-trial.mjs"], { env: trialEnv });
+    const tested = execute(process.execPath, ["scripts/verify-center-trial.mjs"], { env: trialEnv, timeout: 240_000 });
     output(tested);
   }
 
@@ -388,6 +476,8 @@ try {
     disabledCenterOwnerRejected: true, missingCenterPolicyRejected: true,
     isolatedMigrations: isolated.length, returnedFromIsolation: applied.length,
     inconsistentIsolationUpgradeRejectedAtomically: true,
+    configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
+    reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
     twoCenterChromiumVerified: process.argv.includes("--trial"),
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
   }, null, 2));

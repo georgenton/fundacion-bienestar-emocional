@@ -1,8 +1,17 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { centerPrisma } from "@fbe/database";
+import { centerPrisma, type Prisma } from "@fbe/database";
 import type { AuthenticatedActor } from "../auth/authenticated-request.js";
 import { capabilities } from "../access/access.types.js";
 import { AccessPolicyService } from "../access/access-policy.service.js";
+
+// A center administrator cannot remove the responsible member. Platform
+// containment of a global identity is a separate operation.
+async function requireRemovableMember(db: Prisma.TransactionClient, accountId: string) {
+  const [result] = await db.$queryRaw<{ removable: boolean }[]>`
+    SELECT fbe_center_member_removable(${accountId}::uuid) AS removable
+  `;
+  if (!result?.removable) throw new ConflictException({ code: "CENTER_OWNER_TRANSFER_REQUIRED" });
+}
 
 @Injectable()
 export class AccountsService {
@@ -16,6 +25,7 @@ export class AccountsService {
       }, select: { id: true, authUserId: true } });
       if (!target) throw new NotFoundException({ code: "ACCOUNT_NOT_FOUND" });
       await db.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${target.id}::uuid FOR UPDATE`;
+      await requireRemovableMember(db, accountId);
       if (await db.centerMembership.count({ where: { accountId, NOT: { centerId: actor.centerId } } })) {
         throw new ConflictException({ code: "USE_CENTER_REVOCATION" });
       }
@@ -43,6 +53,7 @@ export class AccountsService {
   revoke(actor: AuthenticatedActor, accountId: string) {
     return centerPrisma.$transaction(async db => {
       await this.policy.requireCurrentCapability(db, actor, capabilities.accountDisable, new Date());
+      await requireRemovableMember(db, accountId);
       const [result] = await db.$queryRaw<{ revoked: boolean }[]>`
         SELECT fbe_revoke_center_membership(${accountId}::uuid) AS revoked
       `;
