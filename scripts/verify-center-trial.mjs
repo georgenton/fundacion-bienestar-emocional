@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdir, open, readFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { base32 } from "@better-auth/utils/base32";
@@ -50,12 +51,28 @@ function processFor(args, env, cwd = process.cwd()) {
   return done;
 }
 
-async function ready(url) {
+// Both browsers and fetch can resolve localhost to IPv4 or IPv6. Never treat a
+// response from another local project as readiness of this disposable trial.
+async function requireFreePorts(...origins) {
+  const ports = origins.map(origin => Number(new URL(origin).port));
+  assert(ports.every(port => port > 0) && new Set(ports).size === ports.length, "Puertos de ensayo no válidos o repetidos");
+  await Promise.all(ports.flatMap(port => ["127.0.0.1", "::1"].map(host => new Promise((accept, reject) => {
+    const probe = createServer();
+    probe.once("error", error => {
+      if (host === "::1" && ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) accept();
+      else reject(error);
+    });
+    probe.listen({ host, port, exclusive: true }, () => probe.close(accept));
+  }))));
+}
+
+async function ready(url, { child }) {
   for (let attempt = 0; attempt < 120; attempt++) {
+    assert(child.pid && child.exitCode === null && child.signalCode === null, "El servicio del ensayo dejó de ejecutarse");
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(1000) });
       await response.body?.cancel();
-      if (response.ok) return;
+      if (response.ok && child.exitCode === null && child.signalCode === null) return;
     } catch { /* bounded startup */ }
     await delay(250);
   }
@@ -124,7 +141,8 @@ async function openNote(page) {
 }
 
 async function previewCopilot(admin) {
-  const off = { enabled: false, prepare: false, organize: false, review: false, question: false, history: false };
+  const { version } = await call(admin, foundation, "copilot/settings");
+  const off = { version, enabled: false, prepare: false, organize: false, review: false, question: false, history: false };
   await call(admin, foundation, "copilot/settings", off);
   console.log(`Copiloto disponible para el recorrido manual en ${web}`);
   console.log(`Credenciales sintéticas privadas en ${resolve(privateDirectory, "demo-credentials.json")}`);
@@ -210,10 +228,14 @@ try {
     FBE_CENTER_TRIAL: "true", FBE_LOOPBACK_ONLY: "true", NODE_ENV: "production", API_PORT: new URL(api).port,
     FBE_PRIVATE_ATTACHMENTS_DIR: resolve(privateDirectory, "trial-attachments"),
     FBE_INVITATION_OUTBOX_DIR: outbox };
+  phase = "comprobar que los puertos locales de la web y la API sean distintos y estén libres";
+  await requireFreePorts(web, api);
+  phase = "compiled services and MFA";
   processFor([resolve(standalone, "server.js")], { ...env, HOSTNAME: "127.0.0.1", PORT: new URL(web).port });
+  const webServer = children.at(-1);
   processFor(["dist/main.js"], { ...env, FBE_CENTER_TRIAL: "false" }, resolve("apps/api"));
   const ordinary = children.at(-1);
-  await Promise.all([ready(web), ready(`${api}/health`)]);
+  await Promise.all([ready(web, webServer), ready(`${api}/health`, ordinary)]);
   browser = await chromium.launch();
   const closed = await login(actors.professionalB);
   assert.deepEqual(await call(closed, null, "center-setup/access"), { allowed: false });
@@ -225,8 +247,9 @@ try {
   await closed.context().close();
   ordinary.child.kill();
   await ordinary.done;
+  await requireFreePorts(api);
   processFor(["dist/main.js"], env, resolve("apps/api"));
-  await ready(`${api}/health`);
+  await ready(`${api}/health`, children.at(-1));
   const [desk, accounting, clinician, exclusive, admin] = await Promise.all([
     login(reception, f.name), login(finance, f.name), login(shared, f.name), login(actors.professionalB),
     login(actors.operationsAdmin, f.name),

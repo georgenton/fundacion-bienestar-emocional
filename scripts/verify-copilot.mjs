@@ -54,6 +54,10 @@ export async function verifyCopilot({
   const result = page => page.getByRole("textbox", { name: "Propuesta editable" });
   const openPanel = page => button(page, "Copiloto").click();
   const expectSetting = async (page, key, enabled) => assert.equal((await call(page, key, "copilot/settings")).enabled, enabled);
+  const configure = async changes => {
+    const current = await call(admin, foundation, "copilot/settings");
+    return call(admin, foundation, "copilot/settings", { ...current, ...changes });
+  };
   const capture = async (page, name, width = 1440) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Desborde en ${name}`);
@@ -76,6 +80,19 @@ export async function verifyCopilot({
   await admin.getByRole("status").filter({ hasText: "Cambios guardados." }).waitFor();
   await expectSetting(admin, foundation, true);
   await expectSetting(admin, b.centerId, false);
+  // A parked tab cannot undo another operator's decision to turn the panel off.
+  await call(admin, foundation, "copilot/settings", config, 400);
+  assert.equal((await call(admin, foundation, "copilot/settings", { ...config, version: 0 }, 409)).code,
+    "COPILOT_SETTINGS_CHANGED");
+  const disabled = await configure({ enabled: false });
+  await button(admin, "Guardar configuración del copiloto").click();
+  await admin.getByText(/La configuración del copiloto cambió en otra sesión/).waitFor();
+  await button(admin, "Recargar configuración del copiloto").click();
+  const toggle = settings.getByRole("checkbox", { name: "Habilitar el copiloto", exact: true });
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), false);
+  assert.deepEqual(await call(admin, foundation, "copilot/settings"), disabled);
+  await configure({ enabled: true });
   assert.equal(await runtime.centerCopilot.count(), 0);
   await runtime.$transaction(async db => {
     await db.$queryRaw`SELECT set_config('fbe.center_id', ${b.centerId}, true)`;
@@ -166,8 +183,22 @@ export async function verifyCopilot({
   assert.equal(await origin.textContent(), phrase);
   await capture(clinician, "copiloto-origen-1440");
   await scratch.fill("");
+  await panel(clinician).getByText(/Los apuntes cambiaron/).waitFor();
+  assert.equal(await result(clinician).count(), 0);
+  assert.equal(await clinician.getByLabel("Fragmento exacto para confirmar").count(), 0);
 
-  await call(admin, foundation, "copilot/settings", { ...config, history: true });
+  await configure({ history: true });
+  // Reading from an unrelated second assignment must not extend the writer's access.
+  const writer = await prisma.caseAssignment.findUniqueOrThrow({ where: { id: assignment.id } });
+  const reader = await prisma.caseAssignment.create({ data: {
+    caseId, accountId: shared.accountId, function: writer.function, startsAt: writer.startsAt,
+    allowedActions: [caseActions.recordRead],
+  } });
+  await prisma.caseAssignment.update({ where: { id: writer.id },
+    data: { allowedActions: writer.allowedActions.filter(action => action !== caseActions.recordRead) } });
+  assert.equal((await call(clinician, foundation, `${path}/source`, {}, 404)).code, "RECORD_NOT_AVAILABLE");
+  await prisma.caseAssignment.update({ where: { id: writer.id }, data: { allowedActions: writer.allowedActions } });
+  await prisma.caseAssignment.update({ where: { id: reader.id }, data: { revokedAt: new Date() } });
   const priorButton = button(clinician, "Consultar nota validada anterior");
   await priorButton.click();
   await panel(clinician).getByText(/El texto original tiene adendas/).waitFor();
@@ -245,10 +276,21 @@ export async function verifyCopilot({
   await button(clinician, "Conservar edición").click();
   assert.match(await note(clinician).inputValue(), /Registro ficticio/);
 
-  async function delayResponse(action) {
+  // A global edit can leave one of two identical passages. Never guess which survived.
+  await selectFragment("organize", "Inicio\n\nDuplicado");
+  await button(clinician, "Ordenar este fragmento").click();
+  await result(clinician).fill("Duplicado");
+  await button(clinician, "Insertar en el borrador").click();
+  await panel(clinician).getByText("Propuesta insertada en el borrador.").waitFor();
+  assert.equal(await note(clinician).inputValue(), "Inicio\n\nDuplicado\n\nDuplicado");
+  await note(clinician).fill("Otro inicio\n\nDuplicado");
+  await button(clinician, "Conservar edición").click();
+  assert.equal(await note(clinician).inputValue(), "Otro inicio\n\nDuplicado");
+
+  async function delayResponse(action, endpoint = routePath) {
     const arrived = Promise.withResolvers();
     const release = Promise.withResolvers();
-    await clinician.route(routePath, async route => {
+    await clinician.route(endpoint, async route => {
       try {
         const response = await route.fetch();
         arrived.resolve();
@@ -260,6 +302,18 @@ export async function verifyCopilot({
     await Promise.race([arrived.promise, delay(10_000).then(() => { throw new Error("No llegó la respuesta del copiloto"); })]);
     return release.resolve;
   }
+  await selectFragment("organize", phrase);
+  await button(clinician, "Ordenar este fragmento").click();
+  const afterSave = await delayResponse(() => button(clinician, "Insertar en el borrador").click(),
+    `${api}/api/${path}/apply`);
+  await button(clinician, "Guardar borrador").click();
+  await clinician.getByText("Borrador guardado", { exact: true }).waitFor();
+  afterSave();
+  await panel(clinician).getByText(/El borrador cambió/).waitFor();
+  await panel(clinician).getByText("Procesando la solicitud…").waitFor({ state: "hidden" });
+  assert.equal(await note(clinician).inputValue(), phrase);
+  assert.equal(await clinician.getByText("Cambios sin guardar", { exact: true }).count(), 0);
+  await button(clinician, "Revisar el borrador actual").click();
   await selectFragment("organize", phrase);
   const release = await delayResponse(() => button(clinician, "Ordenar este fragmento").click());
   await note(clinician).fill(`${phrase} Edición nueva.`);
@@ -278,12 +332,15 @@ export async function verifyCopilot({
   assert(digest(await note(clinician).inputValue()) === digest(fullDraft), "El editor debe conservar todo el texto");
   await selectFragment("organize", phrase);
   await button(clinician, "Ordenar este fragmento").click();
+  const expectedInsertion = await result(clinician).inputValue();
   await button(clinician, "Insertar en el borrador").click();
+  await panel(clinician).getByText("Propuesta insertada en el borrador.").waitFor();
   await button(clinician, "Volver a la nota").click();
   await panel(clinician).waitFor({ state: "hidden" });
   await clinician.waitForFunction(() => document.activeElement?.id === "session-note");
   await clinician.getByText("Cambios sin guardar", { exact: true }).waitFor();
   const inserted = await note(clinician).inputValue();
+  assert.equal(inserted, `${phrase}\n\n${expectedInsertion}`);
   await button(clinician, "Guardar borrador").click();
   await clinician.getByText("Borrador guardado", { exact: true }).waitFor();
   assert.equal((await prisma.clinicalNote.findFirstOrThrow({ where: { encounter: { appointmentId: appointment.id } } })).narrative, inserted);
@@ -292,11 +349,11 @@ export async function verifyCopilot({
   await button(clinician, "Usar selección del borrador").click();
   await button(clinician, "Ordenar este fragmento").click();
   await result(clinician).waitFor();
-  await call(admin, foundation, "copilot/settings", { ...config, history: true, organize: false });
+  await configure({ organize: false });
   await result(clinician).waitFor({ state: "hidden" });
   assert.equal((await call(clinician, foundation, `${path}/apply`, command, 409)).code, "COPILOT_TASK_DISABLED");
   assert.equal(await note(clinician).inputValue(), inserted);
-  await call(admin, foundation, "copilot/settings", { ...config, history: true });
+  await configure({ organize: true });
   await clinician.getByRole("option", { name: "Ordenar", exact: true }).waitFor({ state: "attached" });
   await clinician.getByLabel("Tarea", { exact: true }).selectOption("organize");
   await button(clinician, "Usar selección del borrador").click();

@@ -407,13 +407,37 @@ try {
   await verifyFiles(isolationFiles, manifest);
 
   phase = "upgrade-nine-to-copilot-and-restore-nine";
+  // The ACL challenge above is rolled back. Retain a synthetic owner and
+  // provisioner in the schema 9 archive so empty tables cannot pass the check.
+  pg(upgradeDatabase, [], `
+    INSERT INTO "CenterProvisioner" ("accountId")
+      SELECT id FROM "UserAccount" WHERE "authUserId" = 'profesional';
+    INSERT INTO "CenterSetup" ("centerId", "ownerId", "brandName", "brandColor", fingerprint)
+      SELECT '${center}', "accountId", 'Fundación de ensayo', '#225d70', repeat('b', 64) FROM "CenterProvisioner";
+  `);
   const beforeCopilot = snapshot(upgradeDatabase, true, false, true);
+  assert.equal(beforeCopilot.length, beforeSetup.length + 2);
+  for (const table of ["CenterSetup", "CenterProvisioner"]) {
+    assert.equal(beforeCopilot.find(row => row.table === table)?.rows, 1);
+  }
   const setupArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
   output(migrate(config, upgradeDatabase));
   const copilot = appliedMigrations(upgradeDatabase);
   assert.deepEqual(copilot.slice(0, -1), configured);
   assert.equal(copilot.at(-1).split(":")[0], copilotName);
   assert.deepEqual(snapshot(upgradeDatabase, true, false, true), beforeCopilot);
+  assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCopilot"'), "0");
+  const defaultsAndPrivileges = pg(upgradeDatabase, [], `
+    BEGIN;
+    SET LOCAL ROLE fbe_runtime;
+    SET LOCAL fbe.center_id = '${center}';
+    INSERT INTO "CenterCopilot" ("centerId") VALUES ('${center}')
+      RETURNING NOT (enabled OR prepare OR organize OR review OR question OR history) AND version = 1;
+    SELECT has_table_privilege(current_user, 'public."CenterCopilot"', 'UPDATE')
+      AND NOT has_table_privilege(current_user, 'public."CenterCopilot"', 'DELETE, TRUNCATE');
+    ROLLBACK;
+  `);
+  assert.equal(defaultsAndPrivileges, "t\nt");
   assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCopilot"'), "0");
   assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
   assert.deepEqual(fileManifest(upgradeDatabase), manifest);
@@ -533,6 +557,7 @@ try {
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
     copilotMigrations: copilot.length, returnedFromCopilot: configured.length, reconciledSetupTables: beforeCopilot.length,
+    setupOwnerAndGrantReconciled: true, copilotRuntimePrivilegesVerified: true,
     copilotInitiallyOff: true, copilotChromiumVerified: trial,
     twoCenterChromiumVerified: trial && !preview,
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,

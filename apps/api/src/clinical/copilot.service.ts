@@ -72,12 +72,15 @@ export class CopilotService {
       review: flag(input.review), question: flag(input.question), history: flag(input.history) };
     return clinicalTransaction(async (db, now) => {
       await this.admin(db, actor, now);
-      const settings = await db.centerCopilot.upsert({
-        where: { centerId: actor.centerId }, create: { centerId: actor.centerId, ...data },
-        update: { ...data, version: { increment: 1 } },
-      });
+      const version = integer(input.version, 0, 2_147_483_646);
+      const centerId = actor.centerId;
+      // An absent row has version zero. Only the first writer can create it.
+      const changed = version === 0
+        ? await db.centerCopilot.createMany({ data: [{ centerId, ...data }], skipDuplicates: true })
+        : await db.centerCopilot.updateMany({ where: { centerId, version }, data: { ...data, version: { increment: 1 } } });
+      if (changed.count !== 1) conflict("COPILOT_SETTINGS_CHANGED");
       await audit(db, actor, "COPILOT_CONFIGURE", "Center", actor.centerId);
-      return { ...data, version: settings.version };
+      return { ...data, version: version + 1 };
     });
   }
 
@@ -102,14 +105,11 @@ export class CopilotService {
       } },
     });
     if (!appointment || (appointment.encounter && appointment.encounter.professionalId !== actor.accountId)) return unavailable();
-    const assignment = await requireAssignment(db, actor, appointment.caseId, caseActions.noteWrite, now);
-    if (assignment.function !== "TREATING_PROFESSIONAL") return unavailable();
     const notes = appointment.encounter?.notes ?? [];
     const draft = notes.find(note => note.status === "DRAFT" || note.status === "RETURNED");
-    if (draft) {
-      const writer = await requireAssignment(db, actor, appointment.caseId, caseActions.noteWrite, now, draft.assignmentId);
-      if (writer.function !== "TREATING_PROFESSIONAL") return unavailable();
-    }
+    const assignment = await requireAssignment(db, actor, appointment.caseId, caseActions.noteWrite, now,
+      (draft ?? notes[0])?.assignmentId);
+    if (assignment.function !== "TREATING_PROFESSIONAL") return unavailable();
     return { appointment, assignment, draft, editable: notes.length === 0 || !!draft,
       settings: await this.readSettings(db, actor.centerId) };
   }
@@ -126,7 +126,7 @@ export class CopilotService {
     requireTask(context.settings, "prepare");
     if (!context.settings.history) conflict("COPILOT_HISTORY_DISABLED");
     const { appointment } = context;
-    await requireAssignment(db, scope.actor, appointment.caseId, caseActions.recordRead, now);
+    await requireAssignment(db, scope.actor, appointment.caseId, caseActions.recordRead, now, context.assignment.id);
     return db.clinicalNote.findFirst({
       where: { status: "VALIDATED", encounter: {
         caseId: appointment.caseId, appointmentId: { not: scope.appointmentId },

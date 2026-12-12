@@ -70,7 +70,16 @@ function trackInsertion(insertion: Insertion, previous: string, next: string): I
     newEnd--;
   }
   if (first >= end) return insertion;
-  if (oldEnd <= insertion.start) return { ...insertion, start: insertion.start + newEnd - oldEnd };
+  if (oldEnd <= insertion.start) {
+    // A single replacement can remove the insertion and keep an identical
+    // pre-existing passage. Never infer that the sole survivor is ours.
+    const passage = insertion.text.trimStart();
+    const start = insertion.start + newEnd - oldEnd;
+    if (previous.slice(0, insertion.start).includes(passage) && !next.slice(0, start).includes(passage)) {
+      return { ...insertion, conflict: true };
+    }
+    return { ...insertion, start };
+  }
   return { ...insertion, conflict: true };
 }
 
@@ -115,8 +124,10 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
 
   function updateNarrative(value: string) {
     const previous = latestDraft.current.value;
-    if (previous === value) return;
+    // A save or validation changes the authorized revision even if its text
+    // is unchanged. Invalidate pending applications on that revision too.
     latestDraft.current = { value, version: latestDraft.current.version + 1 };
+    if (previous === value) return;
     setNarrative(value);
     setInsertion(current => current && trackInsertion(current, previous, value));
   }
@@ -188,6 +199,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   async function saveDraft() {
     if (!ready) return false;
     return perform(async () => {
+      const submittedVersion = latestDraft.current.version;
       const text = narrative.trim();
       let note = saved;
       if (!note) {
@@ -202,6 +214,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, narrative: text });
       }
       setSaved(note);
+      if (submittedVersion !== latestDraft.current.version) throw new ApiError("LOCAL_DRAFT_CHANGED", 409);
       updateNarrative(note.narrative);
       // A successful mutation is authoritative even if the subsequent read fails.
       await refresh().catch(() => setFeedback("Borrador guardado. No fue posible actualizar la atención."));
@@ -215,6 +228,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
       setSaved(note);
       updateNarrative(note.narrative);
       setInsertion(undefined);
+      setCopilotOpen(false);
       await refresh().catch(() => setFeedback("Nota validada. No fue posible actualizar la atención."));
     });
   }
@@ -339,7 +353,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         {encounter?.status === "COMPLETED" && <p className="journey-muted">Atención concluida.{pending > 0 && " Documentación pendiente."}</p>}
       </section>
       </div>
-      {copilotOpen && <CopilotPanel appointmentId={appointment.id} request={request} draftVersion={latestDraft.current.version}
+      {copilotOpen && <CopilotPanel appointmentId={appointment.id} request={request} draftVersion={latestDraft.current.version} scratch={scratch}
         getDraft={() => latestDraft.current} selectText={kind => {
           const editor = kind === "draft" ? noteEditor.current : scratchEditor.current;
           if (editor && editor.selectionEnd !== editor.selectionStart) return editor.value.slice(editor.selectionStart, editor.selectionEnd);

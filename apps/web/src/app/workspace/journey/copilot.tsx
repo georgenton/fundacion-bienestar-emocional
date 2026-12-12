@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, dateLabel, explain } from "../../../lib/operations";
 import type { Requester } from "../common";
 
@@ -32,9 +32,9 @@ async function digest(value: string) {
 }
 
 export function CopilotPanel({
-  appointmentId, request, draftVersion, getDraft, selectText, insert, close, undo, undoConflict, discardUndo, writable,
+  appointmentId, request, draftVersion, getDraft, scratch, selectText, insert, close, undo, undoConflict, discardUndo, writable,
 }: {
-  appointmentId: string; request: Requester; draftVersion: number; getDraft: () => Draft;
+  appointmentId: string; request: Requester; draftVersion: number; getDraft: () => Draft; scratch: string;
   selectText: (kind: CurrentSource) => string; insert: (proposal: string, expected: Draft) => boolean;
   close: (focusNote: boolean) => void; undo: (() => void) | undefined; undoConflict: boolean;
   discardUndo: () => void; writable: boolean;
@@ -72,7 +72,13 @@ export function CopilotPanel({
     setProblem("");
   }, [cancel]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (fragment?.source.kind === "scratch" && !scratch.includes(fragment.original)) {
+      reset();
+      setNotice("Los apuntes cambiaron. Seleccione el fragmento de nuevo.");
+    }
+  }, [fragment, scratch, reset]);
+  useLayoutEffect(() => {
     heading.current?.focus();
     return () => requestInFlight.current?.abort();
   }, []);
@@ -81,9 +87,11 @@ export function CopilotPanel({
     let timeout: number;
     async function check() {
       try {
-        const current = await request<Status>(path, undefined, controller.signal);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+        const current = await request<Status>(path, undefined, signal);
         if (controller.signal.aborted) return;
-        if (policy.current && policy.current.settings.version !== current.settings.version) reset();
+        if (policy.current && (policy.current.settings.version !== current.settings.version ||
+          policy.current.available !== current.available || policy.current.editable !== current.editable)) reset();
         policy.current = current;
         setPolicyError("");
         setStatus(current);
@@ -94,7 +102,7 @@ export function CopilotPanel({
         if (error instanceof ApiError) {
           reset();
           policy.current = undefined;
-        }
+        } else cancel();
         setStatus(undefined);
         setPolicyError(explain(error));
       } finally {
@@ -103,7 +111,7 @@ export function CopilotPanel({
     }
     void check();
     return () => { controller.abort(); window.clearTimeout(timeout); };
-  }, [path, request, revision, reset]);
+  }, [path, request, revision, reset, cancel]);
 
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (!status?.available || !status.settings.enabled || !status.settings[task] || requestInFlight.current) return;
@@ -117,7 +125,7 @@ export function CopilotPanel({
     } catch (error) {
       if (!controller.signal.aborted) {
         if (error instanceof ApiError && ["COPILOT_DISABLED", "COPILOT_TASK_DISABLED", "COPILOT_HISTORY_DISABLED",
-          "RECORD_NOT_AVAILABLE"].includes(error.code)) {
+          "COPILOT_NOTE_READ_ONLY", "COPILOT_PROPOSAL_CHANGED", "RECORD_NOT_AVAILABLE"].includes(error.code)) {
           reset();
           reload(value => value + 1);
         }
@@ -224,6 +232,8 @@ export function CopilotPanel({
             });
           }}>
             <p>Fuente seleccionada · <strong>{fragment.label}</strong></p>
+            {fragment.source.kind === "history" && fragment.original.length === fragmentLimit &&
+              <p className="journey-muted">Se muestran los primeros 2.000 caracteres. Revise si la última frase está completa.</p>}
             <label>Fragmento exacto para confirmar
               <textarea rows={4} value={fragment.value} maxLength={fragmentLimit} disabled={busy}
                 onChange={event => {
@@ -246,6 +256,7 @@ export function CopilotPanel({
         </>}
       </>}
     {busy && <p role="status">Procesando la solicitud…</p>}
+    {busy && !fragment && <button className="journey-button" type="button" onClick={cancel}>Cancelar operación</button>}
     {problem && <p role="alert" className="journey-error">{problem}</p>}
     {proposal && enabled && !policyError && <section className="journey-copilot-result" aria-label="Propuesta del copiloto">
       <details><summary>Ver origen</summary><p>{proposal.origin.label}</p>
@@ -270,6 +281,7 @@ export function CopilotPanel({
             draftDigest, expires: proposal.expires, receipt: proposal.receipt,
           }, signal);
           signal.throwIfAborted();
+          if (getDraft().version !== proposal.draft.version) return;
           if (!insert(edited, proposal.draft)) {
             setProblem("Revise el borrador y el límite de 8.000 caracteres antes de insertar.");
             return;

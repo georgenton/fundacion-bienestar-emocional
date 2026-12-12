@@ -1,18 +1,29 @@
 export const copilotTasks = ["prepare", "organize", "review", "question"] as const;
 export type CopilotTask = (typeof copilotTasks)[number];
 
-const agreement = /^(?:acuerd[ao](?:n)?|acord(?:ó|aron)|se acuerda|se acordó|se compromete)(?:\s|:|$)/iu;
-const reported = /^(?:refiere|relata|menciona|comenta|indica|expresa|dice|señala)(?:\s|:|$)/iu;
+const agreement = /^(?:acuerd[ao]n?|acuerdos|acord(?:ó|aron)|se acuerda|se acordó|se compromete)(?:\s|:)(?=.*[\p{L}\p{N}])/iu;
+const reported = /^(?:refiere|relata|menciona|comenta|indica|expresa|dice|señala)(?:\s|:)(?=.*[\p{L}\p{N}])/iu;
 const formalHeading = /^(?:#{1,6}\s+\S.*|(?:lo referido|acuerdos?|intervención|próxima cita|observaciones):)$/iu;
 const noEvidence = "El dato no consta en el fragmento confirmado.";
 
 function parts(fragment: string) {
-  return [...fragment.matchAll(/[^\n.!?]+(?:[.!?]+|$)|[^\n.!?]+(?=\n)/gu)].flatMap(match => {
-    const quote = match[0].trim();
-    if (!quote) return [];
-    const offset = match.index + match[0].length - match[0].trimStart().length;
-    return [{ quote, line: fragment.slice(0, offset).split("\n").length }];
+  const sentences: { quote: string; line: number }[] = [];
+  fragment.split("\n").forEach((line, index) => {
+    let start = 0;
+    // Preserve decimals and common Spanish abbreviations in the original quote.
+    for (const boundary of line.matchAll(/[.!?]+(?=\s|$)/gu)) {
+      const end = boundary.index + boundary[0].length;
+      const quote = line.slice(start, end).trim();
+      if (/(?:^|\s)(?:dra?|sra?|srta|lic|prof|psic|ing|pág)\.$/iu.test(quote) ||
+          /(?:^|\s)[ap]\.$/iu.test(quote) && /^\s+(?:m|ej)\./iu.test(line.slice(end)) ||
+          /(?:^|\s)(?:[ap]\.\s*m|p\.\s*ej)\.$/iu.test(quote) && /^\s+\p{Ll}/u.test(line.slice(end))) continue;
+      if (quote) sentences.push({ quote, line: index + 1 });
+      start = end;
+    }
+    const tail = line.slice(start).trim();
+    if (tail) sentences.push({ quote: tail, line: index + 1 });
   });
+  return sentences;
 }
 
 export function simulateCopilot(task: CopilotTask, fragment: string, question: string) {
