@@ -183,7 +183,7 @@ try {
   await cp(resolve("apps/web/public"), resolve(standalone, "public"), { recursive: true });
   const outbox = resolve(privateDirectory, "trial-outbox");
   const env = { ...process.env, APP_ENV: "development", DATABASE_URL: trialUrl.toString(), FBE_TRIAL_RUNTIME_URL: "",
-    FBE_CENTER_TRIAL: "true", NODE_ENV: "production", API_PORT: new URL(api).port,
+    FBE_CENTER_TRIAL: "true", FBE_LOOPBACK_ONLY: "true", NODE_ENV: "production", API_PORT: new URL(api).port,
     FBE_PRIVATE_ATTACHMENTS_DIR: resolve(privateDirectory, "trial-attachments"),
     FBE_INVITATION_OUTBOX_DIR: outbox };
   processFor([resolve(standalone, "server.js")], { ...env, HOSTNAME: "127.0.0.1", PORT: new URL(web).port });
@@ -211,6 +211,9 @@ try {
   assert.equal(identity.accountId, shared.accountId);
   assert.equal(identity.personId, patientH.id);
   assert.deepEqual(identity.roleCodes.sort(), ["PATIENT", "PROFESSIONAL"]);
+  const team = await call(admin, horizon, "invitations/team");
+  assert(team.members.some(member => member.person.displayName === patientH.displayName));
+  assert(team.members.every(member => member.roles.every(grant => grant.role.code !== "PATIENT")));
   await call(exclusive, horizon, "me", undefined, 403);
   const unenrolled = await browser.newPage();
   const signIn = await unenrolled.request.post(`${api}/api/auth/sign-in/email`, { headers: { origin: web },

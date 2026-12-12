@@ -33,6 +33,10 @@ export function CenterWorkspace({ onSessionError, signOut, name }: {
           if (target) {
             setSelected(target.id);
             if (query.get("vista") === "agenda") setAgendaCenter(target.id);
+          } else if (query.has("centro")) {
+            // Never replace a requested center with the only remaining one.
+            setSelected("");
+            setFailure("El centro solicitado no está disponible. Elija un centro al que tenga acceso.");
           }
         }
         setCenters(available);
@@ -94,6 +98,7 @@ export function CenterWorkspace({ onSessionError, signOut, name }: {
     {setup?.allowed && <a className="setup-link" href="/configurar-centro">Configurar centro</a>}
     {(revoked || failure || centers?.length === 0) && <button type="button" className="secondary" onClick={() => {
       // Retry the previous choice only after re-reading the directory.
+      if (new URLSearchParams(window.location.search).has("centro")) entry.current = true;
       setCenters(undefined);
       setFailure("");
       setRevoked(false);

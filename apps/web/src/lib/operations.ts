@@ -25,6 +25,8 @@ const errors: Record<string, string> = {
   CENTER_CREATION_FORBIDDEN: "Su cuenta no tiene autorización de plataforma para configurar centros.",
   CENTER_SETUP_INVALID: "Revise el identificador, el nombre y la apariencia del centro.",
   CENTER_SETUP_CONFLICT: "El identificador ya está en uso. Corrija el identificador para crear otro centro.",
+  CENTER_RESPONSIBLE_CHANGED: "La cuenta de la sesión cambió. Vuelva a abrir el asistente y confirme quién administrará el centro.",
+  CENTER_OWNER_TRANSFER_REQUIRED: "El centro necesita conservar a su responsable. El traspaso de la administración todavía no está disponible.",
   INVITATION_REQUEST_CONFLICT: "Ya existe un envío con otra configuración o dejó de estar disponible. Revise las invitaciones del centro.",
   INVITATION_NOT_AVAILABLE: "La invitación ya no está pendiente en este centro.",
   AUTHENTICATION_REQUIRED: "La sesión expiró. Inicie sesión de nuevo.",

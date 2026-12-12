@@ -4,18 +4,20 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { authClient } from "../../lib/auth-client";
 import { api, ApiError, explain } from "../../lib/operations";
+import { SecondFactorChallenge, SecondFactorEnrollment } from "../second-factor";
 import { roleLabel } from "../workspace/team";
 
 type Offer = { center: { name: string; slug: string }; role: string; needsMfa: boolean; accepted: boolean };
-type Stage = "loading" | "sign-in" | "verify" | "offer" | "enroll" | "codes" | "unavailable";
+type Stage = "loading" | "sign-in" | "verify" | "offer" | "enroll" | "unavailable";
 
-export function ExistingAccount({ token, center }: { token: string; center: string | undefined }) {
+export function ExistingAccount({ token, center, onEnrolling }: {
+  token: string; center: string | undefined; onEnrolling: (active: boolean) => void;
+}) {
   const [stage, setStage] = useState<Stage>("loading");
   const [offer, setOffer] = useState<Offer>();
   const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [enrollment, setEnrollment] = useState<{ key: string; codes: string[] }>();
   const invitation = useCallback((action: "preview" | "accept", signal?: AbortSignal) =>
     api<Offer>(`invitations/${action}`, { token }, signal, undefined, center), [token, center]);
 
@@ -73,14 +75,7 @@ export function ExistingAccount({ token, center }: { token: string; center: stri
       <label>Contraseña<input type="password" name="password" autoComplete="current-password" required /></label>
       <button type="submit" disabled={busy}>Iniciar sesión</button>
     </form>}
-    {stage === "verify" && <form onSubmit={event => void run(event, async data => {
-      const result = await authClient.twoFactor.verifyTotp({ code: String(data?.get("code")), trustDevice: false });
-      if (result.error) { setMessage("El código no fue aceptado."); return; }
-      checkInvitation();
-    })}>
-      <label>Código TOTP<input name="code" inputMode="numeric" autoComplete="one-time-code" required /></label>
-      <button type="submit" disabled={busy}>Verificar</button>
-    </form>}
+    {stage === "verify" && <SecondFactorChallenge onVerified={checkInvitation} />}
     {offer && stage === "offer" && <>
       <h2>{offer.center.name}</h2>
       <p>Rol ofrecido: <strong>{roleLabel(offer.role)}</strong></p>
@@ -89,41 +84,18 @@ export function ExistingAccount({ token, center }: { token: string; center: stri
         <Link className="setup-link" href={`/?centro=${offer.center.slug}&vista=agenda`}>Entrar al centro</Link>
       </> : offer.needsMfa ? <>
         <p>Este rol requiere configurar el segundo factor antes de aceptar. Puede seguir usando los centros que ya tiene autorizados.</p>
-        <button type="button" onClick={() => setStage("enroll")}>Configurar segundo factor</button>
+        <button type="button" onClick={() => {
+          setMessage("");
+          onEnrolling(true);
+          setStage("enroll");
+        }}>Configurar segundo factor</button>
       </> : <button type="button" disabled={busy} onClick={() => void run(undefined, async () => {
         setOffer(await invitation("accept"));
       })}>{busy ? "Aceptando…" : "Aceptar invitación"}</button>}
     </>}
-    {stage === "enroll" && !enrollment && <form onSubmit={event => void run(event, async data => {
-      const result = await authClient.twoFactor.enable({ password: String(data?.get("password")) });
-      if (result.error || !result.data || result.data.method !== "totp") {
-        setMessage("No fue posible iniciar la inscripción. Compruebe la contraseña.");
-        return;
-      }
-      const key = new URL(result.data.totpURI).searchParams.get("secret");
-      if (!key) { setMessage("No fue posible preparar la inscripción."); return; }
-      setEnrollment({ key, codes: result.data.backupCodes });
-    })}>
-      <h2>Configurar segundo factor</h2>
-      <label>Su contraseña actual<input type="password" name="password" autoComplete="current-password" required /></label>
-      <button type="submit" disabled={busy}>Preparar inscripción</button>
-    </form>}
-    {stage === "enroll" && enrollment && <form onSubmit={event => void run(event, async data => {
-      const result = await authClient.twoFactor.verifyTotp({ code: String(data?.get("code")), trustDevice: false });
-      if (result.error) { setMessage("El código no fue aceptado."); return; }
-      setStage("codes");
-    })}>
-      <p>Agregue una clave basada en el tiempo en su aplicación de autenticación.</p>
-      <p><code className="setup-secret">{enrollment.key}</code></p>
-      <label>Código de la aplicación<input name="code" inputMode="numeric" autoComplete="one-time-code" required /></label>
-      <button type="submit" disabled={busy}>Confirmar segundo factor</button>
-    </form>}
-    {stage === "codes" && enrollment && <>
-      <h2>Códigos de recuperación</h2>
-      <p>Guarde estos códigos en un lugar privado antes de continuar.</p>
-      <ul>{enrollment.codes.map((code, index) => <li key={index}><code>{code}</code></li>)}</ul>
-      <button type="button" onClick={() => { setEnrollment(undefined); checkInvitation(); }}>Volver a la invitación</button>
-    </>}
+    {stage === "enroll" && <SecondFactorEnrollment done="Volver a la invitación" cancel="Cancelar inscripción"
+      onCancel={() => { onEnrolling(false); checkInvitation(); }}
+      onSaved={() => { onEnrolling(false); checkInvitation(); }} />}
     {message && <p role="alert">{message}</p>}
     {(stage === "unavailable" || (stage === "offer" && !offer?.accepted)) &&
       <div className="setup-actions">

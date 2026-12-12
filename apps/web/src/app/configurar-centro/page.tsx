@@ -71,6 +71,7 @@ function SetupForm({ responsible, preferenceId }: { responsible: string; prefere
     try {
       const result = created ?? await api<SetupResult>("center-setup", {
         kind, name, slug, brandName, brandColor, professional: solo || professional,
+        confirmedOwnerId: preferenceId, acceptResponsibility: ownsCenter,
       });
       setCreated(result);
       if (sendsInvite) {
@@ -95,7 +96,7 @@ function SetupForm({ responsible, preferenceId }: { responsible: string; prefere
     {complete && created ? <>
       <p role="status">{created.name} está disponible. {sendsInvite && "La invitación se entregó al buzón sintético."}</p>
       <Link className="setup-link" href={`/?centro=${created.slug}&vista=agenda`}>Ir a la agenda</Link>
-    </> : <form onSubmit={proceed}>
+    </> : <form onSubmit={proceed} onChange={() => { if (step < 2) setOwnsCenter(false); }}>
       {step === 0 && <>
         <label>Tipo de centro<select value={kind} onChange={event => setKind(event.target.value as keyof typeof kinds)}>
           {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

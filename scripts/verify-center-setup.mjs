@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { FOUNDATION_CENTER_ID as foundation } from "@fbe/access-policy";
 import { prisma } from "@fbe/database";
+import { verifyNewStaff } from "./verify-new-staff.mjs";
 
 export async function verifyCenterSetup({
   actors, admin, exclusive: owner, desk, clinician, browser, web, api, call, button, select, evidence, outbox,
@@ -15,11 +16,17 @@ export async function verifyCenterSetup({
   const parameters = {
     kind: "INDEPENDENT_CENTER", name: "Consultorio Horizonte", slug: "consultorio-horizonte",
     brandName: "Horizonte Bienestar", brandColor: "#245d70", professional: false,
+    confirmedOwnerId: actors.professionalB.accountId, acceptResponsibility: true,
   };
   const invitee = { email: shared.email, displayName: "Psicóloga sintética", roleCode: "PROFESSIONAL" };
   assert.equal((await call(admin, null, "center-setup", parameters, 403)).code, "CENTER_CREATION_FORBIDDEN");
   assert.deepEqual(await call(admin, null, "center-setup/access"), { allowed: false, trial: true });
   await call(owner, null, "center-setup", { ...parameters, roleCode: "FINANCE" }, 400);
+  await call(owner, null, "center-setup", { ...parameters, acceptResponsibility: false }, 400);
+  await call(owner, null, "center-setup", { ...parameters, acceptResponsibility: undefined }, 400);
+  const changed = await call(owner, null, "center-setup", { ...parameters, confirmedOwnerId: shared.accountId }, 409);
+  assert.equal(changed.code, "CENTER_RESPONSIBLE_CHANGED");
+  assert.equal(await prisma.center.count({ where: { slug: parameters.slug } }), 0);
 
   async function capture(page, name, width = 1440, options = {}) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -91,8 +98,8 @@ export async function verifyCenterSetup({
   await call(desk, center.id, "invitations", invitee, 403);
   await call(owner, center.id, "invitations", { ...invitee, roleCode: "CLINICAL_COORDINATOR" }, 400);
 
-  async function message(email) {
-    const file = resolve(outbox, `${createHash("sha256").update(email).digest("hex")}.json`);
+  async function message(invitationId) {
+    const file = resolve(outbox, `${invitationId}.json`);
     const { activationUrl } = JSON.parse(await readFile(file, "utf8"));
     const token = new URLSearchParams(new URL(activationUrl).hash.slice(1)).get("token");
     assert(token, "La invitación no está en el buzón privado");
@@ -100,9 +107,10 @@ export async function verifyCenterSetup({
   }
   async function issue(invite) {
     const sent = await call(owner, center.id, "invitations", invite);
-    return { ...sent, ...await message(invite.email) };
+    return { ...sent, ...await message(sent.id) };
   }
-  const original = await message(invitee.email);
+  const initialInvitation = await prisma.accountInvitation.findFirstOrThrow({ where: { centerId: center.id } });
+  const original = await message(initialInvitation.id);
   await call(admin, center.id, "invitations/preview", { token: original.token }, 400);
   await call(admin, center.id, "invitations/accept", { token: original.token }, 400);
   await call(clinician, foundation, "invitations/preview", { token: original.token }, 400);
@@ -132,7 +140,6 @@ export async function verifyCenterSetup({
   assert.equal(new URL(acceptor.url()).hash, "");
 
   // A failure after creating local records must roll all of them back, including consumption.
-  const initialInvitation = await prisma.accountInvitation.findFirstOrThrow({ where: { centerId: center.id } });
   try {
     await prisma.$executeRawUnsafe(`CREATE FUNCTION fbe_test_reject_accept() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'Synthetic transaction interruption'; END $$`);
@@ -231,6 +238,12 @@ export async function verifyCenterSetup({
   assert.deepEqual((await call(patient, null, "me/centers")).map(item => item.id), [center.id]);
   await call(patient, foundation, "me", undefined, 403);
   assert.equal((await call(patient, center.id, "me")).personId, person.id);
+  await patient.goto(`${web}/?centro=centro-sin-acceso&vista=agenda`);
+  await patient.getByRole("alert").filter({ hasText: /centro solicitado no está disponible/i }).waitFor();
+  assert.equal(await button(patient, "Mi cita").count(), 0);
+  await button(patient, center.name).click();
+  await button(patient, "Mi cita").waitFor();
+  await verifyNewStaff({ browser, owner, center, issue, button, call, openInvitation });
 
   await button(owner, "Configurar centro").click();
   await fillIdentity("PRIVATE_PRACTICE", "Consulta Individual Sintética");
@@ -247,6 +260,11 @@ export async function verifyCenterSetup({
   const solo = await prisma.center.findUniqueOrThrow({ where: { slug: "consulta-individual-sintetica" } });
   assert.equal(await prisma.centerMembership.count({ where: { centerId: solo.id } }), 1);
   assert.equal(await prisma.accountInvitation.count({ where: { centerId: solo.id } }), 0);
+  for (const action of ["revoke-membership", "disable"]) {
+    const denial = await call(owner, solo.id, `accounts/${actors.professionalB.accountId}/${action}`, {}, 409);
+    assert.equal(denial.code, "CENTER_OWNER_TRANSFER_REQUIRED");
+  }
+  assert.equal(await prisma.centerMembership.count({ where: { centerId: solo.id, status: "ACTIVE" } }), 1);
   assert.deepEqual((await call(owner, solo.id, "me")).roleCodes.sort(), ["OPERATIONS_ADMIN", "PROFESSIONAL"]);
   await capture(owner, "alta-consulta-individual");
 
@@ -257,4 +275,24 @@ export async function verifyCenterSetup({
   assert.equal((await prisma.center.findUniqueOrThrow({ where: { id: another.id } })).kind, "FOUNDATION");
   assert.equal(await prisma.accountRole.count({ where: { centerId: another.id } }), 1);
   assert.notEqual(another.id, foundation);
+
+  // Simulate an unavailable local mailbox without changing any other outbox.
+  const retry = { ...invitee, email: "equipo-compartido@example.test", requestId: randomUUID() };
+  const saved = outbox + "-paused";
+  await rename(outbox, saved);
+  try {
+    await writeFile(outbox, "", { flag: "wx", mode: 0o600 });
+    await call(owner, center.id, "invitations", retry, 503);
+  } finally {
+    await unlink(outbox);
+    await rename(saved, outbox);
+  }
+  const first = await issue(retry);
+  const second = await call(owner, another.id, "invitations", retry);
+  assert.notEqual(first.id, second.id);
+  const [copyA, copyB] = await Promise.all([message(first.id), message(second.id)]);
+  assert(copyA.token === first.token && copyA.token !== copyB.token, "Las invitaciones deben tener entregas independientes");
+  assert.equal(await prisma.accountInvitation.count({ where: { requestKey: retry.requestId } }), 2);
+  await call(owner, center.id, `invitations/${first.id}/revoke`, {});
+  assert.equal((await prisma.accountInvitation.findUniqueOrThrow({ where: { id: second.id } })).revokedAt, null);
 }

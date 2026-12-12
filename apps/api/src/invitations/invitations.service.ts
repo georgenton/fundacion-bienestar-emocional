@@ -16,6 +16,9 @@ const activationInvalid = () => invalid("ACTIVATION_INVALID");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const uniquenessConflict = (error: unknown) => postgresErrorCode(error) === "23505" ||
   (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002");
+const roleCapabilities = new Map<string, string>([
+  ["PATIENT", capabilities.patientInvite], ["FINANCE", capabilities.financeGrant],
+]);
 type Invitation = Prisma.AccountInvitationGetPayload<{ include: { role: true } }>;
 type Identity = Awaited<ReturnType<typeof activeIdentity>>;
 
@@ -36,7 +39,8 @@ export class InvitationsService {
     const email = syntheticEmail(input.email);
     if (personId && input.roleCode !== undefined && input.roleCode !== "PATIENT") invalid("PATIENT_ROLE_REQUIRED");
     const roleCode = personId ? "PATIENT" : text(input.roleCode, 2, 50);
-    if (roleCode === "FINANCE") await this.policy.requireCapability(actor, capabilities.financeGrant, "AccountInvitation");
+    const extraCapability = roleCapabilities.get(roleCode);
+    if (extraCapability && extraCapability !== capability) await this.policy.requireCapability(actor, extraCapability, "AccountInvitation");
     const displayName = personId ? undefined : text(input.displayName, 3, 120);
     const requestKey = input.requestId === undefined ? null : uuid(input.requestId);
     const command = JSON.stringify([actor.centerId, actor.accountId, requestKey]);
@@ -49,7 +53,7 @@ export class InvitationsService {
     const invitation = await dbForCenter.$transaction(async (db) => {
       const now = new Date();
       await this.policy.requireCurrentCapability(db, actor, capability, now);
-      if (roleCode === "FINANCE") await this.policy.requireCurrentCapability(db, actor, capabilities.financeGrant, now);
+      if (extraCapability && extraCapability !== capability) await this.policy.requireCurrentCapability(db, actor, extraCapability, now);
       if (requestKey) {
         await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${command}, 0))`;
         const previous = await db.accountInvitation.findFirst({
@@ -90,11 +94,13 @@ export class InvitationsService {
 
     if (invitation.send) {
       try {
+        const trial = centerTrialEnabled();
         await deliverInvitation({
           email, token,
+          ...(trial ? { trialInvitationId: invitation.id } : {}),
           activationUrl: `${config.webOrigin}/activate#token=${encodeURIComponent(token)}` +
             (actor.centerId === FOUNDATION_CENTER_ID ? "" : `&center=${actor.centerId}`) +
-            (centerTrialEnabled() ? "&join=1" : ""),
+            (trial ? "&join=1" : ""),
         });
       } catch {
         throw new ServiceUnavailableException({ code: "INVITATION_DELIVERY_NOT_CONFIGURED" });
@@ -103,26 +109,36 @@ export class InvitationsService {
     return { id: invitation.id, expiresAt: invitation.expiresAt, delivery: "LOCAL_OUTBOX" };
   }
 
+  private async teamInvitationScope(db: Prisma.TransactionClient, actor: AuthenticatedActor, now: Date) {
+    await this.policy.requireCurrentCapability(db, actor, capabilities.accountInvite, now);
+    const excluded: string[] = [];
+    for (const [role, capability] of roleCapabilities) {
+      if (!actor.capabilities.includes(capability)) excluded.push(role);
+      else await this.policy.requireCurrentCapability(db, actor, capability, now);
+    }
+    return { centerId: actor.centerId, role: { code: { notIn: excluded } } };
+  }
+
   async team(actor: AuthenticatedActor) {
     if (!centerTrialEnabled()) throw new NotFoundException({ code: "INVITATION_NOT_AVAILABLE" });
     await this.policy.requireCapability(actor, capabilities.accountInvite, "AccountInvitation");
     return dbForCenter.$transaction(async db => {
       const now = new Date();
-      await this.policy.requireCurrentCapability(db, actor, capabilities.accountInvite, now);
+      const scope = await this.teamInvitationScope(db, actor, now);
       const [members, invitations] = await Promise.all([
         db.centerMembership.findMany({
-          where: { centerId: actor.centerId, status: "ACTIVE" },
+          where: { centerId: actor.centerId, status: "ACTIVE", account: { status: "ACTIVE" } },
           select: { person: { select: { displayName: true } }, roles: {
-            where: { startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+            where: { role: { code: { not: "PATIENT" } }, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
             select: { role: { select: { code: true } } },
           } },
         }),
         db.accountInvitation.findMany({
-          where: { centerId: actor.centerId }, orderBy: { createdAt: "desc" },
+          where: scope, orderBy: { createdAt: "desc" },
           select: { id: true, email: true, expiresAt: true, usedAt: true, revokedAt: true, role: { select: { code: true } } },
         }),
       ]);
-      return { members: members.filter(member => member.roles.some(grant => grant.role.code !== "PATIENT")), invitations };
+      return { members: members.filter(member => member.roles.length > 0), invitations };
     });
   }
 
@@ -132,9 +148,9 @@ export class InvitationsService {
     await this.policy.requireCapability(actor, capabilities.accountInvite, "AccountInvitation");
     return dbForCenter.$transaction(async db => {
       const now = new Date();
-      await this.policy.requireCurrentCapability(db, actor, capabilities.accountInvite, now);
+      const scope = await this.teamInvitationScope(db, actor, now);
       const revoked = await db.accountInvitation.updateMany({
-        where: { id, centerId: actor.centerId, revokedAt: null, usedAt: null, expiresAt: { gt: now } },
+        where: { ...scope, id, revokedAt: null, usedAt: null, expiresAt: { gt: now } },
         data: { revokedAt: now },
       });
       if (!revoked.count) throw new NotFoundException({ code: "INVITATION_NOT_AVAILABLE" });
@@ -158,6 +174,14 @@ export class InvitationsService {
         WHERE "tokenDigest" = ${tokenDigest} AND "centerId" = ${centerId}::uuid FOR UPDATE`;
       const invitation = await db.accountInvitation.findUnique({ where: { tokenDigest, centerId }, include: { role: true } });
       if (!invitation || invitation.revokedAt || identity.email.toLowerCase() !== invitation.email) return activationInvalid();
+      if (accept) {
+        // Serialize linking with the global disable check in AccountsService.
+        await db.$executeRaw`SELECT id FROM "UserAccount" WHERE id = ${identity.id}::uuid FOR UPDATE`;
+        const account = await db.userAccount.findUnique({
+          where: { id: identity.id }, select: { status: true, authUser: { select: { email: true } } },
+        });
+        if (account?.status !== "ACTIVE" || account.authUser.email.toLowerCase() !== invitation.email) return activationInvalid();
+      }
       const membership = await db.centerMembership.findUnique({
         where: { centerId_accountId: { centerId, accountId: identity.id } }, select: { status: true },
       });
@@ -173,10 +197,6 @@ export class InvitationsService {
       await this.assertRedeemable(db, invitation, centerId);
       if (!accept) return { ...view, needsMfa, accepted: false };
       if (needsMfa) throw new ForbiddenException({ code: "MFA_ENROLLMENT_REQUIRED" });
-      const account = await db.userAccount.findUnique({
-        where: { id: identity.id }, select: { status: true, authUser: { select: { email: true } } },
-      });
-      if (account?.status !== "ACTIVE" || account.authUser.email.toLowerCase() !== invitation.email) return activationInvalid();
       const person = await this.invitedPerson(db, invitation, centerId);
       const [clock] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS "now"`;
       const now = await this.assertRedeemable(db, invitation, centerId, clock!.now);
@@ -195,8 +215,10 @@ export class InvitationsService {
     }
     const issuer = { accountId: invitation.invitedByAccountId, centerId };
     try {
-      await this.policy.requireCurrentCapability(db, issuer, invitation.personId ? capabilities.patientInvite : capabilities.accountInvite, now);
-      if (invitation.role.code === "FINANCE") await this.policy.requireCurrentCapability(db, issuer, capabilities.financeGrant, now);
+      const capability = invitation.personId ? capabilities.patientInvite : capabilities.accountInvite;
+      const extraCapability = roleCapabilities.get(invitation.role.code);
+      await this.policy.requireCurrentCapability(db, issuer, capability, now);
+      if (extraCapability && extraCapability !== capability) await this.policy.requireCurrentCapability(db, issuer, extraCapability, now);
     } catch (error) {
       if (error instanceof ForbiddenException) return activationInvalid();
       throw error;

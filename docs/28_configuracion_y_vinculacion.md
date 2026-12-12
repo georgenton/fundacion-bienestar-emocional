@@ -24,6 +24,17 @@ La aceptación vuelve a verificar el centro, la invitación, la cuenta, la capac
 
 El buzón escribe enlaces en un directorio privado del ensayo. Las capturas muestran usuarios de prueba con los correos de invitación ocultos. Los enlaces, contraseñas y material de MFA se dejan fuera de los artefactos.
 
+## Controles añadidos durante la auditoría
+
+- El asistente envía la aceptación explícita y la identidad de quien figura en la revisión. La API verifica el permiso de plataforma y exige que esa identidad coincida con la sesión actual. Si otra pestaña cambió de usuario, el alta se detiene antes de crear registros.
+- La administración local no puede retirar la membresía ni desactivar la cuenta de su responsable inicial. El rechazo devuelve `CENTER_OWNER_TRANSFER_REQUIRED`. La función de revocación de PostgreSQL también impide retirar esa membresía. Una eventual intervención de plataforma sobre la identidad global se gestiona por separado.
+- Un enlace a un centro fuera del directorio pide elegir otro espacio. Incluso con una sola opción disponible, la interfaz espera la elección. El equipo activo excluye cuentas desactivadas y omite la condición de paciente de quienes también colaboran.
+- En el ensayo multicentro, cada invitación tiene su propio archivo privado. Dos centros pueden invitar al mismo correo sin sobrescribir los enlaces. Si falla la entrega, el reintento con la misma clave de solicitud recupera la invitación original. El buzón ordinario de Fundación conserva su nomenclatura previa.
+- Un colaborador nuevo puede inscribir el segundo factor al iniciar sesión. El acceso sigue bloqueado hasta verificar el código. La interfaz mantiene los códigos de recuperación visibles hasta que la persona confirma que los guardó. El recorrido prueba que un código consumido no se puede volver a usar.
+- El ensayo limita ambos arranques de la API a la interfaz local. La conciliación de la versión 8 incluye las 47 tablas históricas, centros, membresías y eventos globales de identidad. El ensayo crea un evento ficticio anterior al avance a la versión 9 para comprobar su conservación.
+
+La migración 9 se ajustó mientras esta PR estaba abierta. Para reproducirla en una base desechable donde se aplicó el borrador inicial, parte de una restauración de la versión 8 o usa una base nueva. Las migraciones 7 y 8 permanecen intactas.
+
 ## Ensayo y recuperación
 
 ```bash

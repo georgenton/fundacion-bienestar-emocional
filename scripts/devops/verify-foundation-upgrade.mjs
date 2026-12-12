@@ -54,11 +54,14 @@ function databaseUrl(db) {
 }
 
 function snapshot(database, compareCenters = false, normalizeSetup = false) {
-  const base = compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
+  // At schema 8 the trial flag and global identity audit are already part of
+  // the baseline. Only columns and tables introduced in 9 may be omitted.
+  const base = normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
   const invitationRow = normalizeSetup
     ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
-  const excluded = compareCenters ? "'_prisma_migrations', 'GlobalIdentityEvent', 'CenterSetup', 'CenterProvisioner'" :
-    "'_prisma_migrations', 'Center', 'CenterMembership', 'GlobalIdentityEvent', 'CenterSetup', 'CenterProvisioner'";
+  const excluded = ["_prisma_migrations", "CenterSetup", "CenterProvisioner"];
+  if (!normalizeSetup) excluded.push("GlobalIdentityEvent");
+  if (!compareCenters) excluded.push("Center", "CenterMembership");
   return pg(database, [], `
     SELECT format($check$
       SELECT jsonb_build_object('table', %L, 'rows', count(*), 'sha256',
@@ -67,7 +70,7 @@ function snapshot(database, compareCenters = false, normalizeSetup = false) {
     $check$, tablename, CASE WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
       ELSE '${base.replaceAll("'", "''")}' END, tablename)
     FROM pg_tables WHERE schemaname = 'public'
-      AND tablename NOT IN (${excluded})
+      AND tablename NOT IN (${excluded.map(name => `'${name}'`).join(", ")})
     ORDER BY tablename
     \\gexec
   `).split("\n").map(line => JSON.parse(line));
@@ -301,7 +304,12 @@ try {
   assert.deepEqual(appliedMigrations(foundationReturn), applied);
 
   phase = "upgrade-eight-to-center-setup-and-reconcile";
+  sql(upgradeDatabase, `INSERT INTO "GlobalIdentityEvent" ("actorId", "targetId", action)
+    SELECT a.id, t.id, 'SYNTHETIC_ACCOUNT_DISABLE' FROM "UserAccount" a CROSS JOIN "UserAccount" t
+    WHERE a."authUserId" = 'profesional' AND t."authUserId" = 'pasante'`);
   const beforeSetup = snapshot(upgradeDatabase, true, true);
+  assert.equal(beforeSetup.find(row => row.table === "GlobalIdentityEvent")?.rows, 1);
+  assert.equal(beforeSetup.length, before.length + 3);
   const isolationArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
   output(migrate(config, upgradeDatabase));
   const configured = appliedMigrations(upgradeDatabase);
@@ -314,15 +322,34 @@ try {
   assert.equal(sql(upgradeDatabase, `SELECT (SELECT count(*) FROM "CenterProvisioner")
     + (SELECT count(*) FROM "CenterSetup") + (SELECT count(*) FROM "AccountInvitation"
       WHERE "revokedAt" IS NOT NULL OR "acceptedById" IS NOT NULL OR "requestKey" IS NOT NULL OR fingerprint IS NOT NULL)`), "0");
+  const otherCenter = randomUUID();
   pg(upgradeDatabase, [], `
     BEGIN;
+    INSERT INTO "Center" (id, slug, name, kind, status, "trialOnly")
+      VALUES ('${otherCenter}', 'contraste', 'Centro de contraste', 'INDEPENDENT_CENTER', 'ACTIVE', true);
+    INSERT INTO "CenterSetup" ("centerId", "ownerId", "brandName", "brandColor", fingerprint)
+      SELECT '${center}', id, 'Ensayo', '#225d70', repeat('a', 64) FROM "UserAccount" WHERE "authUserId" = 'profesional';
     SET LOCAL ROLE fbe_runtime;
     DO $acl$
     DECLARE command text;
+      responsible uuid := (SELECT id FROM "UserAccount" WHERE "authUserId" = 'profesional');
     BEGIN
+      PERFORM set_config('fbe.center_id', '${center}', true);
+      IF fbe_center_member_removable(responsible) IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'The local owner must be protected';
+      END IF;
+      IF fbe_revoke_center_membership(responsible) IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'The owner membership cannot be revoked through the database function';
+      END IF;
+      PERFORM set_config('fbe.center_id', '${otherCenter}', true);
+      IF fbe_center_member_removable(responsible) IS DISTINCT FROM true
+        OR fbe_center_member_removable(gen_random_uuid()) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'The owner check must not distinguish external and unknown accounts';
+      END IF;
       FOREACH command IN ARRAY ARRAY[
         $sql$INSERT INTO "CenterProvisioner" SELECT id FROM "UserAccount" LIMIT 1$sql$,
         $sql$UPDATE "CenterSetup" SET "brandName" = 'Fuera de alcance'$sql$,
+        $sql$SELECT "ownerId" FROM "CenterSetup"$sql$,
         $sql$SELECT fingerprint FROM "CenterSetup"$sql$,
         $sql$SELECT fbe_setup_center(gen_random_uuid(), 'centro-no-autorizado', 'Ensayo',
           'PRIVATE_PRACTICE'::"CenterKind", 'Ensayo', '#225d70', repeat('a', 64), true)$sql$
@@ -450,6 +477,7 @@ try {
     isolatedMigrations: isolated.length, returnedFromIsolation: applied.length,
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
+    reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
     twoCenterChromiumVerified: process.argv.includes("--trial"),
     ownership, ledger: legacyLedger, ...observed, captureMs, upgradeMs, restoreMs,
   }, null, 2));

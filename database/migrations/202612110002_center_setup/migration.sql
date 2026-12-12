@@ -87,6 +87,28 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION fbe_setup_center(uuid,text,text,"CenterKind",text,text,text,boolean) FROM PUBLIC;
+
+-- The runtime can check the local responsibility without reading owner IDs.
+CREATE FUNCTION fbe_center_member_removable(account_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT fbe_current_center() IS NOT NULL AND NOT EXISTS (
+    SELECT FROM public."CenterSetup"
+    WHERE "centerId" = fbe_current_center() AND "ownerId" = account_id
+  )
+$$;
+REVOKE ALL ON FUNCTION fbe_center_member_removable(uuid) FROM PUBLIC;
+
+-- Preserve the schema 8 entry point and its grants. Enforce responsibility
+-- inside the write as well as in the application's explanatory conflict.
+CREATE OR REPLACE FUNCTION fbe_revoke_center_membership(account_id uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  UPDATE public."CenterMembership" SET status = 'REVOKED', "revokedAt" = coalesce("revokedAt", clock_timestamp())
+  WHERE "centerId" = fbe_current_center() AND "accountId" = account_id
+    AND fbe_center_member_removable(account_id);
+  RETURN FOUND;
+END $$;
+
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'fbe_runtime') THEN
@@ -94,6 +116,7 @@ BEGIN
     GRANT SELECT ON "CenterProvisioner" TO fbe_runtime;
     GRANT SELECT ("centerId", "brandName", "brandColor", timezone, currency) ON "CenterSetup" TO fbe_runtime;
     GRANT EXECUTE ON FUNCTION fbe_setup_center(uuid,text,text,"CenterKind",text,text,text,boolean) TO fbe_runtime;
+    GRANT EXECUTE ON FUNCTION fbe_center_member_removable(uuid) TO fbe_runtime;
   END IF;
 END $$;
 

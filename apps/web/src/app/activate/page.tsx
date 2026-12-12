@@ -14,6 +14,7 @@ export default function Activate() {
   const [activated, setActivated] = useState(false);
   const [canLink, setCanLink] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
 
   useEffect(() => {
     // Keep the initial invitation out of referrers and the browser history.
@@ -59,19 +60,19 @@ export default function Activate() {
       <div className="environment">ENTORNO DE PRUEBAS · DATOS SINTÉTICOS · NO APTO PARA PACIENTES</div>
       <section className="panel auth-panel">
         <h1 className="auth-heading">{linking ? "Aceptar una invitación" : "Activar mi cuenta"}</h1>
-        {ready && token && linking ? <ExistingAccount token={token} center={center} /> : ready && token ? (
+        {ready && token && linking ? <ExistingAccount token={token} center={center} onEnrolling={setEnrolling} /> : ready && token ? (
           <form onSubmit={activate}>
             <label>Nueva contraseña<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
             <label>Repetir contraseña<input name="repeat" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
             <button disabled={busy}>Activar cuenta</button>
           </form>
         ) : ready && !activated ? <p>Abra el enlace de activación de la invitación sintética.</p> : null}
-        {canLink && token && <button type="button" className="secondary" disabled={busy}
+        {canLink && token && !enrolling && <button type="button" className="secondary" disabled={busy}
           onClick={() => { setMessage(""); setLinking(value => !value); }}>
           {linking ? "Crear una cuenta nueva" : "Usar mi cuenta existente"}
         </button>}
         {message ? <p className="message" role="status">{message}</p> : null}
-        <p><Link href="/">Ir a inicio de sesión</Link></p>
+        {!enrolling && <p><Link href="/">Ir a inicio de sesión</Link></p>}
       </section>
     </main>
   );
