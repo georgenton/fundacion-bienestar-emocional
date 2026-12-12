@@ -54,7 +54,8 @@ export function VideoAccess({ request, id, patientPortal = false }: {
         throw error;
       }
     })}>{patientPortal ? "Entrar a la videoconsulta" : "Abrir enlace de participante"}</button>}
-    {(!video.available || joinDenied) && <p className={patientPortal ? "patient-notice neutral" : undefined}>
+    {(!video.available || joinDenied) && <p role={patientPortal ? "status" : undefined}
+      className={patientPortal ? "patient-notice neutral" : undefined}>
       {patientPortal ? "El acceso a la videoconsulta no está disponible." : "Enlace sin acceso desde el portal."}</p>}
     {!patientPortal && video.canManage && !video.present && <form onSubmit={onForm(data => void action.run(() => request(route, {
       url: data.get("url"), safetyChecked: data.has("controls"),

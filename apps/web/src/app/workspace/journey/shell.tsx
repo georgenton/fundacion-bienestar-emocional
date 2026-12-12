@@ -5,7 +5,7 @@ import { AppearanceChoices, centerMark, foundationName, useAppearance } from "..
 import type { CenterOption } from "../center-workspace";
 
 const icons: Record<string, string> = {
-  journey: "M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 12 2 2 4-4",
+  journey: "M8 2v4m8-4v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 12 2 2 5-5",
   cases: "M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
   agenda: "M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z",
   clinical: "M6 3h9l4 4v14H6zM14 3v5h5m-10 5h7m-7 4h7",
@@ -36,6 +36,7 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
       <span className="journey-mobile-brand">{center.slug === "fundacion"
         ? <img src="/fundacion/colibri.png" width={32} height={32} alt={foundationName} />
         : <strong className={monogram} style={markStyle} title={brand} aria-label={brand}>{centerMark(brand)}</strong>}</span>
+      <div className="journey-toolbar-center">{centerSelector ?? <strong>{brand}</strong>}</div>
       <AppearanceChoices {...appearance} className="journey-themes" />
       <div className="journey-account"><span>{name}</span><button type="button" onClick={signOut}>Cerrar sesión</button></div>
     </header>
@@ -57,7 +58,7 @@ export function JourneyShell({ links, pane, select, signOut, name, accountId, ch
           </button>)}
         </nav>
       </aside>
-      <div className="journey-content">{centerSelector}{children}</div>
+      <div className="journey-content">{children}</div>
     </div>
   </div>;
 }

@@ -30,7 +30,7 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
   white-space: nowrap;
 }
 
-.patient-header { background: var(--j-surface); border-bottom: 1px solid var(--j-line); padding: 12px 16px 10px; }
+.patient-header { background: var(--j-surface); border-bottom: 1px solid var(--j-line); padding: 8px 14px; }
 .patient-brand, .patient-session, .patient-professional, .patient-section-heading, .patient-appointment-balance {
   display: flex;
   align-items: center;
@@ -50,7 +50,8 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
   font-weight: 700;
   flex: none;
 }
-.patient-session { justify-content: space-between; margin-top: 3px; gap: 6px; flex-wrap: wrap; }
+.patient-session { justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.patient-session button { min-height: 44px; }
 .patient-session strong { font-size: 15px; overflow-wrap: anywhere; }
 .patient-appearance {
   display: grid;
@@ -73,8 +74,8 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
 }
 .patient-appearance button[aria-pressed="true"] { background: var(--j-surface); color: var(--j-text); border-color: var(--j-control); }
 
-.patient-body { flex: 1; padding: 14px 16px 20px; min-width: 0; }
-.patient-section { display: grid; gap: 14px; }
+.patient-body { flex: 1; padding: 10px 14px 20px; min-width: 0; }
+.patient-section { display: grid; gap: 11px; }
 .patient-section[hidden] { display: none; }
 .patient-section-heading { flex-wrap: wrap; justify-content: space-between; }
 .patient-card {
@@ -87,6 +88,10 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
   padding: 16px;
 }
 .patient-appointment .patient-time { display: block; color: var(--j-accent); font-size: 40px; line-height: 1.1; font-weight: 700; }
+.patient-appointment-when { display: grid; gap: 2px; }
+.patient-appointment-access { display: grid; gap: 8px; }
+.patient-appointment-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.patient-appointment-status .patient-notice { padding: 5px 8px; font-size: 14px; font-weight: 600; }
 .patient-appointment .patient-avatar { width: 44px; height: 44px; }
 .patient-appointment-balance { flex-wrap: wrap; justify-content: space-between; border-top: 1px solid var(--j-line); padding-top: 8px; }
 .patient-changes { display: grid; gap: 10px; margin: 0; padding-left: 18px; }
@@ -122,9 +127,9 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
 .patient-button.primary:hover:not(:disabled) { background: var(--j-brand-dark); }
 
 .patient-amounts { display: grid; gap: 8px; }
-.patient-amounts div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
+.patient-amounts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 10px; align-items: baseline; }
 .patient-amounts dd { font: 600 14px / 1.3 "Atkinson Hyperlegible Mono", ui-monospace, monospace; }
-.patient-amounts .patient-balance { border-top: 1px solid var(--j-line); padding-top: 10px; font-weight: 700; }
+.patient-amounts .patient-balance { border-bottom: 1px solid var(--j-line); padding-bottom: 9px; font-weight: 700; }
 .patient-balance dd { font-size: 17px; }
 .patient-label { color: var(--j-text); font-weight: 600; min-width: 0; }
 .patient-label :is(input, select) {

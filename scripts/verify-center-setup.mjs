@@ -29,7 +29,7 @@ export async function verifyCenterSetup({
   assert.equal(await prisma.center.count({ where: { slug: parameters.slug } }), 0);
 
   async function capture(page, name, width = 1440, options = {}) {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `Desborde en ${name}`);
     if (!evidence) return;
     await mkdir(evidence, { recursive: true, mode: 0o700 });
@@ -59,6 +59,8 @@ export async function verifyCenterSetup({
   await capture(owner, "alta-3-equipo", 1440, { mask: [owner.getByLabel("Correo sintético")] });
   await next();
   await capture(owner, "alta-4-revision", 390, { mask: [owner.getByText(invitee.email, { exact: true })] });
+  await capture(owner, "alta-4-revision-320", 320, { mask: [owner.getByText(invitee.email, { exact: true })] });
+  await owner.setViewportSize({ width: 1440, height: 900 });
   const lost = async route => {
     const response = await route.fetch();
     assert.equal(response.status(), 201);
@@ -92,6 +94,8 @@ export async function verifyCenterSetup({
   await owner.getByText(parameters.brandName, { exact: true }).waitFor();
   await button(owner, "Equipo").click();
   await owner.getByText(invitee.email, { exact: false }).waitFor();
+  await capture(owner, "equipo-320", 320, { mask: [owner.getByText(invitee.email, { exact: false })] });
+  await owner.setViewportSize({ width: 1440, height: 900 });
   assert((await call(owner, center.id, "invitations/team")).invitations.every(item => item.email === invitee.email));
   assert(!(await call(admin, foundation, "invitations/team")).invitations.some(item => item.email === invitee.email));
   await call(admin, center.id, "invitations/team", undefined, 403);

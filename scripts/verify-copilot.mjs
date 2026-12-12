@@ -53,6 +53,14 @@ export async function verifyCopilot({
   const panel = page => page.getByRole("complementary", { name: "Copiloto" });
   const result = page => page.getByRole("textbox", { name: "Propuesta editable" });
   const openPanel = page => button(page, "Copiloto").click();
+  const backToFragment = () => button(clinician, "Volver al fragmento");
+  const visibleInWindow = locator => locator.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    return rect.top >= (viewport?.offsetTop ?? 0) &&
+      rect.bottom <= (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) + 1 &&
+      rect.left >= 0 && rect.right <= innerWidth + 1;
+  });
   const expectSetting = async (page, key, enabled) => assert.equal((await call(page, key, "copilot/settings")).enabled, enabled);
   const configure = async changes => {
     const current = await call(admin, foundation, "copilot/settings");
@@ -63,6 +71,7 @@ export async function verifyCopilot({
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Desborde en ${name}`);
     if (!evidence) return;
     await mkdir(evidence, { recursive: true, mode: 0o700 });
+    await page.screenshot({ path: resolve(evidence, `${name}-ventana.png`) });
     await page.screenshot({ path: resolve(evidence, `${name}.png`), fullPage: true });
   };
 
@@ -138,18 +147,22 @@ export async function verifyCopilot({
   clinician.on("request", request => {
     if (request.url().startsWith(`${api}/api/${path}/`) && request.method() === "POST") posts.push(request.url().split("/").at(-1));
   });
+  await clinician.setViewportSize({ width: 390, height: 844 });
   await openPanel(clinician);
   await panel(clinician).getByText("Simulación con datos de prueba").waitFor();
   await clinician.getByLabel("Tarea", { exact: true }).waitFor();
   assert.deepEqual(posts, []);
   assert.equal(await clinician.evaluate(() => document.activeElement?.id), "copilot-heading");
+  assert(await visibleInWindow(clinician.getByRole("heading", { name: "Copiloto", exact: true })));
+  assert(await visibleInWindow(clinician.getByLabel("Tarea", { exact: true })));
   await capture(clinician, "copiloto-activo-390", 390);
   await clinician.keyboard.press("Escape");
   await panel(clinician).waitFor({ state: "hidden" });
   await clinician.waitForFunction(() => document.activeElement?.textContent === "Copiloto");
   await openPanel(clinician);
   for (const theme of ["Institucional", "Concentración", "Energía"]) {
-    await button(clinician, theme).click();
+    await button(clinician, theme).focus();
+    await clinician.keyboard.press("Enter");
     assert.equal(await button(clinician, theme).getAttribute("aria-pressed"), "true");
     assert.equal(await note(clinician).inputValue(), revised);
     assert.equal(await clinician.locator(".journey-shell").evaluate(node => {
@@ -225,6 +238,7 @@ export async function verifyCopilot({
 
   await clinician.getByRole("tab", { name: "Nota de la sesión" }).click();
   async function selectFragment(key, input) {
+    if (await backToFragment().isVisible()) await backToFragment().click();
     await note(clinician).fill(input);
     await note(clinician).evaluate(element => element.setSelectionRange(0, element.value.length));
     await clinician.getByLabel("Tarea", { exact: true }).selectOption(key);
@@ -240,6 +254,8 @@ export async function verifyCopilot({
   await question.fill("¿Qué acordaron?");
   await button(clinician, "Responder sobre este fragmento").click();
   assert.match(await result(clinician).inputValue(), /«Acuerdan traer el registro el martes\.»/);
+  await backToFragment().click();
+  assert.equal(await clinician.getByLabel("Fragmento exacto para confirmar").inputValue(), phrase);
   await question.fill("¿Qué tratamiento recomienda?");
   await button(clinician, "Responder sobre este fragmento").click();
   assert.equal(await result(clinician).inputValue(), "El dato no consta en el fragmento confirmado.");
@@ -257,6 +273,11 @@ export async function verifyCopilot({
   const edited = "Selección ficticia editada para la demostración.";
   await result(clinician).fill(edited);
   await capture(clinician, "copiloto-propuesta-editable-1440");
+  assert(await result(clinician).evaluate(element => element === document.activeElement));
+  for (const locator of [result(clinician), panel(clinician).getByText("Ver origen", { exact: true }),
+    button(clinician, "Insertar en el borrador"), button(clinician, "Volver a la nota"), button(clinician, "Guardar borrador")]) {
+    assert(await visibleInWindow(locator), "Las acciones y la propuesta deben caber en la ventana de 1440 × 900");
+  }
   const applyCount = posts.filter(item => item === "apply").length;
   await button(clinician, "Insertar en el borrador").evaluate(element => { element.click(); element.click(); });
   await panel(clinician).getByText("Propuesta insertada en el borrador.").waitFor();
@@ -287,6 +308,17 @@ export async function verifyCopilot({
   await button(clinician, "Conservar edición").click();
   assert.equal(await note(clinician).inputValue(), "Otro inicio\n\nDuplicado");
 
+  // Removing one occurrence must not silently select an identical passage.
+  await selectFragment("organize", `${phrase}\n\n${phrase}`);
+  await clinician.getByLabel("Fragmento exacto para confirmar").fill(phrase);
+  const requestsBeforeEdit = posts.length;
+  await note(clinician).fill(phrase);
+  await panel(clinician).getByText(/El fragmento ya no coincide/).waitFor();
+  assert(await button(clinician, "Ordenar este fragmento").isDisabled());
+  assert.equal(posts.length, requestsBeforeEdit);
+  await note(clinician).fill("Texto sin el fragmento.");
+  assert(await button(clinician, "Ordenar este fragmento").isDisabled());
+
   async function delayResponse(action, endpoint = routePath) {
     const arrived = Promise.withResolvers();
     const release = Promise.withResolvers();
@@ -302,6 +334,52 @@ export async function verifyCopilot({
     await Promise.race([arrived.promise, delay(10_000).then(() => { throw new Error("No llegó la respuesta del copiloto"); })]);
     return release.resolve;
   }
+  // On mobile, returning with a proposal preserves the selection of the editor.
+  await clinician.setViewportSize({ width: 390, height: 844 });
+  const scaling = await clinician.context().newCDPSession(clinician);
+  await scaling.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+  await clinician.waitForFunction(() => (visualViewport?.scale ?? 1) >= 1.9);
+  await scaling.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+  await scaling.detach();
+  await button(clinician, "Cerrar copiloto").click();
+  await note(clinician).fill(phrase);
+  await note(clinician).evaluate(element => { element.focus(); element.setSelectionRange(7, 21, "backward"); });
+  await openPanel(clinician);
+  await clinician.getByLabel("Tarea", { exact: true }).selectOption("organize");
+  await button(clinician, "Usar selección del borrador").click();
+  const cancelled = await delayResponse(() => button(clinician, "Ordenar este fragmento").click());
+  await button(clinician, "Volver a la nota").click();
+  cancelled();
+  await clinician.getByRole("status").filter({ hasText: /Operación del copiloto cancelada/ }).waitFor();
+  assert.equal(await note(clinician).inputValue(), phrase);
+  await openPanel(clinician);
+  await clinician.getByLabel("Tarea", { exact: true }).selectOption("organize");
+  await button(clinician, "Usar selección del borrador").click();
+  await button(clinician, "Ordenar este fragmento").click();
+  await clinician.waitForFunction(() => document.activeElement?.closest(".journey-copilot-result") !== null &&
+    document.activeElement?.tagName === "TEXTAREA");
+  await clinician.setViewportSize({ width: 390, height: 520 });
+  await button(clinician, "Volver a la nota").scrollIntoViewIfNeeded();
+  assert(await visibleInWindow(button(clinician, "Volver a la nota")));
+  await button(clinician, "Volver a la nota").click();
+  await clinician.waitForFunction(() => document.activeElement?.id === "session-note");
+  assert.deepEqual(await note(clinician).evaluate(element => [element.selectionStart, element.selectionEnd, element.selectionDirection]),
+    [7, 21, "backward"]);
+  await clinician.getByRole("status").filter({ hasText: /Propuesta pendiente descartada/ }).waitFor();
+  assert.equal(await note(clinician).inputValue(), phrase);
+  await clinician.setViewportSize({ width: 320, height: 844 });
+  await openPanel(clinician);
+  await clinician.getByLabel("Tarea", { exact: true }).waitFor();
+  for (const label of ["Mi jornada", "Agenda"]) {
+    assert(await button(clinician, label).locator("span").isVisible());
+  }
+  await capture(clinician, "copiloto-estrecho-320", 320);
+  // At half the CSS viewport a desktop browser at 200% needs the narrow reflow.
+  await clinician.setViewportSize({ width: 720, height: 450 });
+  assert(await clinician.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await clinician.setViewportSize({ width: 1440, height: 900 });
+  // Make the note dirty so the next check really changes the saved version.
+  await note(clinician).fill("Texto ficticio por reemplazar.");
   await selectFragment("organize", phrase);
   await button(clinician, "Ordenar este fragmento").click();
   const afterSave = await delayResponse(() => button(clinician, "Insertar en el borrador").click(),

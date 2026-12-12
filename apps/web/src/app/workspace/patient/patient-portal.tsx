@@ -56,7 +56,6 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
           {center.slug === "fundacion" && <img src="/fundacion/colibri.png" alt="" width={40} height={40} />}
           <p className={center.slug === "fundacion" ? undefined : "trial-mark"}
             style={center.setup ? { borderColor: center.setup.brandColor } : undefined}>{center.setup?.brandName ?? center.name}</p>
-          <span className="patient-avatar" aria-hidden="true">{initials(name)}</span>
         </div>
         <div className="patient-session"><strong>{name}</strong>
           <button type="button" className="patient-button quiet" onClick={signOut}>Cerrar sesión</button>
@@ -117,8 +116,8 @@ function NextAppointment({ appointment, obligation, balanceState, request, openA
 }) {
   const professional = appointment.professional.person.displayName;
   return <section className="patient-card patient-appointment" aria-label="Próxima cita">
-    <p className="patient-muted">{longDay.format(new Date(appointment.startsAt))}</p>
-    <div>
+    <div className="patient-appointment-when">
+      <p className="patient-muted">{longDay.format(new Date(appointment.startsAt))}</p>
       <time className="patient-time patient-number" dateTime={appointment.startsAt}>{clockLabel(appointment.startsAt)}</time>
       <p className="patient-muted">Hora de Ecuador · {appointment.durationMinutes} minutos</p>
     </div>
@@ -126,10 +125,14 @@ function NextAppointment({ appointment, obligation, balanceState, request, openA
       <span className="patient-avatar" aria-hidden="true">{initials(professional)}</span>
       <div><h3>{professional}</h3><p>{appointment.serviceName}</p></div>
     </div>
-    <p>{appointment.modality === "ONLINE" ? "Videoconsulta" : "Consulta presencial"}</p>
-    <p role="status" className="patient-notice confirmed">{appointment.previousId ? "Nuevo horario confirmado" : "Cita confirmada"}</p>
-    {appointment.modality === "ONLINE" && <VideoAccess key={`${appointment.id}-${appointment.version}`}
-      request={request} id={appointment.id} patientPortal />}
+    <div className="patient-appointment-access">
+      <div className="patient-appointment-status">
+        <strong>{appointment.modality === "ONLINE" ? "Videoconsulta" : "Consulta presencial"}</strong>
+        <p role="status" className="patient-notice confirmed">{appointment.previousId ? "Nuevo horario confirmado" : "Cita confirmada"}</p>
+      </div>
+      {appointment.modality === "ONLINE" && <VideoAccess key={`${appointment.id}-${appointment.version}`}
+        request={request} id={appointment.id} patientPortal />}
+    </div>
     <div className="patient-appointment-balance">
       <div><p className="patient-muted">Saldo de esta cita</p>
         <strong className={obligation ? "patient-number" : ""}>{obligation ? portalMoney(obligation.dueMinor, obligation.currency)

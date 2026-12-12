@@ -91,15 +91,25 @@ function button(page, label) {
   return page.getByRole("button", { name: label, exact: true });
 }
 
-async function login(actor, firstCenter, landing = "Casos") {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+async function login(actor, firstCenter, landing = "Casos", width = 1440) {
+  const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   await page.goto(web);
+  if (width < 600) {
+    await page.getByLabel("Correo sintético").waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidence) {
+      await mkdir(evidence, { recursive: true, mode: 0o700 });
+      await page.screenshot({ path: resolve(evidence, "acceso-320-ventana.png") });
+    }
+  }
   await page.getByLabel("Correo sintético").fill(actor.email);
   await page.getByLabel("Contraseña").fill(actor.password);
   await button(page, "Iniciar sesión").click();
   if (actor.totpSecret) {
+    await page.getByLabel("Código TOTP").waitFor();
+    if (width < 600) assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByLabel("Código TOTP").fill(await createOTP(base32.decode(actor.totpSecret)).totp());
     await button(page, "Verificar").click();
   }
@@ -237,7 +247,7 @@ try {
   const ordinary = children.at(-1);
   await Promise.all([ready(web, webServer), ready(`${api}/health`, ordinary)]);
   browser = await chromium.launch();
-  const closed = await login(actors.professionalB);
+  const closed = await login(actors.professionalB, undefined, "Casos", 320);
   assert.deepEqual(await call(closed, null, "center-setup/access"), { allowed: false });
   await call(closed, null, "center-setup", {}, 403);
   assert.equal((await call(closed, foundation, `copilot/appointments/${randomUUID()}`)).available, false);
@@ -254,6 +264,15 @@ try {
     login(reception, f.name), login(finance, f.name), login(shared, f.name), login(actors.professionalB),
     login(actors.operationsAdmin, f.name),
   ]);
+  for (const [page, tab, heading] of [[desk, "Personas", "Personas"], [accounting, "Economía", "Declaraciones y comprobantes"],
+    [admin, "Configuración", "Copiloto del centro"]]) {
+    await page.setViewportSize({ width: 320, height: 844 });
+    await button(page, tab).click();
+    await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Desborde en ${tab}`);
+    if (evidence) await page.screenshot({ path: resolve(evidence, `${tab.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()}-320-ventana.png`) });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
   assert.equal((await call(clinician, null, "me", undefined, 403)).code, "CENTER_SELECTION_REQUIRED");
   assert.deepEqual((await call(clinician, foundation, "me")).roleCodes, ["PROFESSIONAL"]);
   const identity = await call(clinician, horizon, "me");

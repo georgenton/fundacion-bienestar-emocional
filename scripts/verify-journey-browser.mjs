@@ -61,6 +61,7 @@ async function book(reception, caseId, professionalId, day, time) {
 async function capture(page, name) {
   if (!evidence) return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({ path: join(evidence, `${name}-ventana.png`) });
   await page.screenshot({ path: join(evidence, `${name}.png`), fullPage: true });
 }
 
