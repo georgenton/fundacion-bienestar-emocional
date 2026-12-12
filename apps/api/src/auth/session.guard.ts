@@ -24,6 +24,7 @@ export class SessionGuard implements CanActivate {
     });
     const authenticated = request as AuthenticatedRequest;
     authenticated.centers = centers;
+    authenticated.authSessionId = account.sessionId;
     if (this.reflector.get<boolean>(directoryMetadata, context.getHandler())) return true;
 
     const selected = request.headers["x-fbe-center"];

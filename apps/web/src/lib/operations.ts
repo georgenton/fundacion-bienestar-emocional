@@ -22,6 +22,13 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 
 const errors: Record<string, string> = {
   CAPABILITY_REQUIRED: "Su perfil no permite esta operación.",
+  COPILOT_DISABLED: "Desactivado por el centro",
+  COPILOT_TASK_DISABLED: "La tarea fue desactivada por el centro.",
+  COPILOT_HISTORY_DISABLED: "El centro desactivó el uso de antecedentes.",
+  COPILOT_PROPOSAL_CHANGED: "La propuesta dejó de estar vigente. Revise el borrador y genere una nueva.",
+  COPILOT_NOTE_READ_ONLY: "Esta nota no admite inserciones.",
+  COPILOT_FRAGMENT_INVALID: "Confirme un fragmento exacto de hasta 2.000 caracteres.",
+  COPILOT_REQUEST_INVALID: "No fue posible comprobar la solicitud del copiloto.",
   CENTER_CREATION_FORBIDDEN: "Su cuenta no tiene autorización de plataforma para configurar centros.",
   CENTER_SETUP_INVALID: "Revise el identificador, el nombre y la apariencia del centro.",
   CENTER_SETUP_CONFLICT: "El identificador ya está en uso. Corrija el identificador para crear otro centro.",

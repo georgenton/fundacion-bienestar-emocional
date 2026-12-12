@@ -10,6 +10,7 @@ import { caseActions, FOUNDATION_CENTER_ID as foundation } from "@fbe/access-pol
 import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
 import { verifyCenterSetup } from "./verify-center-setup.mjs";
+import { verifyCopilot } from "./verify-copilot.mjs";
 
 const web = process.env.WEB_ORIGIN;
 const api = process.env.BETTER_AUTH_URL;
@@ -122,6 +123,29 @@ async function openNote(page) {
   await button(page, "Pasar a la nota").click();
 }
 
+async function previewCopilot(admin) {
+  const off = { enabled: false, prepare: false, organize: false, review: false, question: false, history: false };
+  await call(admin, foundation, "copilot/settings", off);
+  console.log(`Copiloto disponible para el recorrido manual en ${web}`);
+  console.log(`Credenciales sintéticas privadas en ${resolve(privateDirectory, "demo-credentials.json")}`);
+  console.log("Pulse Intro para cerrar la base y la aplicación de ensayo. La vista también se cierra en quince minutos.");
+  await new Promise(resolveExit => {
+    const finish = () => {
+      clearTimeout(timeout);
+      process.stdin.off("data", finish);
+      process.stdin.pause();
+      process.off("SIGINT", finish);
+      process.off("SIGTERM", finish);
+      resolveExit();
+    };
+    const timeout = setTimeout(finish, 15 * 60_000);
+    process.stdin.once("data", finish);
+    process.once("SIGINT", finish);
+    process.once("SIGTERM", finish);
+    process.stdin.resume();
+  });
+}
+
 try {
   const h = await prisma.center.create({ data: {
     id: horizon, slug: "horizonte-ensayo", name: "Consultorio Horizonte", kind: "INDEPENDENT_CENTER",
@@ -194,6 +218,8 @@ try {
   const closed = await login(actors.professionalB);
   assert.deepEqual(await call(closed, null, "center-setup/access"), { allowed: false });
   await call(closed, null, "center-setup", {}, 403);
+  assert.equal((await call(closed, foundation, `copilot/appointments/${randomUUID()}`)).available, false);
+  assert.equal((await call(closed, foundation, "copilot/settings", undefined, 404)).code, "COPILOT_DISABLED");
   assert.deepEqual((await call(closed, null, "me/centers")).map(item => item.id), [foundation]);
   await call(closed, horizon, "me", undefined, 403);
   await closed.context().close();
@@ -466,36 +492,45 @@ try {
   assert.equal(await existing.inputValue(), revised);
   assert.equal(await note(otherTab).inputValue(), secondText);
 
-  phase = "membership revocation and queued worker";
-  await call(clinician, horizon, "portal/preferences", { enabled: true });
-  await prisma.reminderJob.updateMany({ where: { appointmentId: b.booking.id }, data: { scheduledAt: new Date() } });
-  await call(admin, horizon, `accounts/${shared.accountId}/disable`, {}, 409);
-  await call(admin, horizon, `accounts/${shared.accountId}/revoke-membership`, {});
-  await call(otherTab, horizon, "me", undefined, 403);
-  await note(otherTab).fill("Edición ficticia después de la revocación.");
-  await button(otherTab, "Guardar borrador").click();
-  await otherTab.getByRole("alert").filter({ hasText: /membresía en este centro no está activa/i }).waitFor();
-  assert.equal(await note(otherTab).count(), 0);
-  assert.equal((await call(clinician, foundation, "me")).accountId, shared.accountId);
-  assert.equal(await processFor(["--input-type=module", "--eval", `
-    import assert from "node:assert/strict";
-    import { prisma } from "@fbe/database";
-    import { CaseDeliveryWorker, dispatchReminders } from "./apps/worker/dist/index.js";
-    assert.deepEqual(await dispatchReminders(), { attempted: 1, delivered: 0, skipped: 1 });
-    const worker = new CaseDeliveryWorker();
-    assert.equal((await worker.execute(${JSON.stringify({ accountId: shared.accountId, caseId: b.care.id, centerId: horizon })})).delivered, false);
-    await prisma.$disconnect();
-  `], env), 0);
-  assert.equal(await prisma.reminderJob.count({ where: { appointmentId: b.booking.id, state: "SKIPPED" } }), 1);
-  phase = "setup wizard, invitation linkage and single-person practice";
-  await verifyCenterSetup({
-    actors, admin, exclusive, desk, clinician, browser, web, api, call, button, select, evidence, outbox,
-    foundationName: f.name, foundationCase: a.care.id, foundationDraft: revised,
-  });
-  await prisma.userAccount.update({ where: { id: shared.accountId }, data: { status: "DISABLED", disabledAt: new Date() } });
-  await call(clinician, foundation, "me", undefined, 401);
-  await call(clinician, horizon, "me", undefined, 401);
-  console.log("Aislamiento sintético verificado con PostgreSQL restringido y Chromium en dos centros.");
+  phase = "deterministic copilot in Foundation and closed in Horizonte";
+  await verifyCopilot({ a, b, clinician, otherTab, admin, exclusive, runtime, actors, evidence, api, call, button,
+    select, openNote, revised, secondText });
+
+  if (process.env.FBE_COPILOT_PREVIEW === "true") {
+    phase = "manual copilot preview";
+    await previewCopilot(admin);
+  } else {
+    phase = "membership revocation and queued worker";
+    await call(clinician, horizon, "portal/preferences", { enabled: true });
+    await prisma.reminderJob.updateMany({ where: { appointmentId: b.booking.id }, data: { scheduledAt: new Date() } });
+    await call(admin, horizon, `accounts/${shared.accountId}/disable`, {}, 409);
+    await call(admin, horizon, `accounts/${shared.accountId}/revoke-membership`, {});
+    await call(otherTab, horizon, "me", undefined, 403);
+    await note(otherTab).fill("Edición ficticia después de la revocación.");
+    await button(otherTab, "Guardar borrador").click();
+    await otherTab.getByRole("alert").filter({ hasText: /membresía en este centro no está activa/i }).waitFor();
+    assert.equal(await note(otherTab).count(), 0);
+    assert.equal((await call(clinician, foundation, "me")).accountId, shared.accountId);
+    assert.equal(await processFor(["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { prisma } from "@fbe/database";
+      import { CaseDeliveryWorker, dispatchReminders } from "./apps/worker/dist/index.js";
+      assert.deepEqual(await dispatchReminders(), { attempted: 1, delivered: 0, skipped: 1 });
+      const worker = new CaseDeliveryWorker();
+      assert.equal((await worker.execute(${JSON.stringify({ accountId: shared.accountId, caseId: b.care.id, centerId: horizon })})).delivered, false);
+      await prisma.$disconnect();
+    `], env), 0);
+    assert.equal(await prisma.reminderJob.count({ where: { appointmentId: b.booking.id, state: "SKIPPED" } }), 1);
+    phase = "setup wizard, invitation linkage and single-person practice";
+    await verifyCenterSetup({
+      actors, admin, exclusive, desk, clinician, browser, web, api, call, button, select, evidence, outbox,
+      foundationName: f.name, foundationCase: a.care.id, foundationDraft: revised,
+    });
+    await prisma.userAccount.update({ where: { id: shared.accountId }, data: { status: "DISABLED", disabledAt: new Date() } });
+    await call(clinician, foundation, "me", undefined, 401);
+    await call(clinician, horizon, "me", undefined, 401);
+    console.log("Aislamiento sintético verificado con PostgreSQL restringido y Chromium en dos centros.");
+  }
 } catch (error) {
   console.error(`Falló el ensayo de centros en ${phase}: ${error.name}.`);
   if (process.env.FBE_CENTER_DEBUG === "true") console.error(error);

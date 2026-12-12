@@ -19,6 +19,7 @@ import { JourneyShell } from "./journey/shell";
 import type { CenterOption } from "./center-workspace";
 import { CenterTeam } from "./team";
 import { centerMark } from "./appearance";
+import { CopilotSettings } from "./copilot-settings";
 
 type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
@@ -165,7 +166,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   ];
 
   const content = <>
-      {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} centerName={brand} /> : null}
+      {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} centerName={brand}
+        copilotTrial={!!trial} /> : null}
       {message ? <p className="message" role="alert">{message}</p> : null}
       {pane === "people" && canSeePeople ? <People request={request} catalog={catalog} book={id => void selectPane("agenda", id)}
         canRevoke={scope.capabilities.includes("account:disable")} /> : null}
@@ -177,6 +179,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
+      {pane === "catalog" && trial && scope.roleCodes.includes("OPERATIONS_ADMIN") && <CopilotSettings request={request} />}
       {pane === "team" && canInvite ? <CenterTeam request={request} finance={scope.capabilities.includes("finance:grant")} /> : null}
   </>;
 

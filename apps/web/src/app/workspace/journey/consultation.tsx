@@ -8,6 +8,7 @@ import { Loading, onForm, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
 import { BackToJourney } from "./shell";
+import { CopilotPanel } from "./copilot";
 
 export type Navigate = (next: () => void) => void;
 
@@ -30,9 +31,9 @@ const noteLabel: Record<NoteState, string> = {
   DRAFT: "Borrador guardado", RETURNED: "Nota devuelta", IN_REVIEW: "En revisión", VALIDATED: "Nota validada",
 };
 
-export function Consultation({ appointment, resumeDraft, request, guard, onBack, centerName }: {
+export function Consultation({ appointment, resumeDraft, request, guard, onBack, centerName, copilotTrial }: {
   appointment: JourneyAppointment; resumeDraft: boolean; request: Requester; guard: RefObject<Navigate | null>; onBack: () => void;
-  centerName: string;
+  centerName: string; copilotTrial: boolean;
 }) {
   const path = `clinical/cases/${appointment.caseId}`;
   const records = useResource<ClinicalRecord>(request, path);
@@ -49,13 +50,34 @@ export function Consultation({ appointment, resumeDraft, request, guard, onBack,
 
   return <Attention appointment={appointment} request={request} path={path} record={records.value}
     refresh={records.reload} resumeDraft={resumeDraft} guard={guard} onBack={onBack} consentLabel={consentLabel}
-    consentActive={!!consent && !consent.withdrawnAt} centerName={centerName} />;
+    consentActive={!!consent && !consent.withdrawnAt} centerName={centerName} copilotTrial={copilotTrial} />;
 }
 
-function Attention({ appointment, request, path, record, refresh, resumeDraft, guard, onBack, consentLabel, consentActive, centerName }: {
+type Insertion = { start: number; text: string; conflict: boolean };
+const noteLimit = 8000;
+
+function trackInsertion(insertion: Insertion, previous: string, next: string): Insertion {
+  if (insertion.conflict || previous === next) return insertion;
+  const end = insertion.start + insertion.text.length;
+  // For a contiguous edit, locate the changed range in the old text. A
+  // complex edit crossing the insertion is treated as a conflict.
+  let first = 0;
+  while (first < previous.length && first < next.length && previous[first] === next[first]) first++;
+  let oldEnd = previous.length;
+  let newEnd = next.length;
+  while (oldEnd > first && newEnd > first && previous[oldEnd - 1] === next[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  if (first >= end) return insertion;
+  if (oldEnd <= insertion.start) return { ...insertion, start: insertion.start + newEnd - oldEnd };
+  return { ...insertion, conflict: true };
+}
+
+function Attention({ appointment, request, path, record, refresh, resumeDraft, guard, onBack, consentLabel, consentActive, centerName, copilotTrial }: {
   appointment: JourneyAppointment; request: Requester; path: string; record: ClinicalRecord;
   refresh: () => Promise<void>; resumeDraft: boolean; guard: RefObject<Navigate | null>; onBack: () => void;
-  consentLabel: string; consentActive: boolean; centerName: string;
+  consentLabel: string; consentActive: boolean; centerName: string; copilotTrial: boolean;
 }) {
   const encounter = record.encounters.find(item => item.appointmentId === appointment.id && item.professionalId === record.actorId);
   const own = encounter?.notes.filter(note => note.authorId === record.actorId) ?? [];
@@ -74,6 +96,12 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [insertion, setInsertion] = useState<Insertion>();
+  const copilotButton = useRef<HTMLButtonElement>(null);
+  const noteEditor = useRef<HTMLTextAreaElement>(null);
+  const scratchEditor = useRef<HTMLTextAreaElement>(null);
+  const latestDraft = useRef({ value: initial?.narrative ?? "", version: 0 });
   const requestInFlight = useRef(false);
   const draftId = useRef<string | null>(null);
   const canTreat = record.function === "TREATING_PROFESSIONAL";
@@ -84,6 +112,46 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const ready = editable && narrative.trim().length > 0;
   const recordNote = encounter?.notes.find(item => item.id === saved?.id);
   const pending = encounter?.documentation.pending ?? (saved && saved.status !== "VALIDATED" ? 1 : 0);
+
+  function updateNarrative(value: string) {
+    const previous = latestDraft.current.value;
+    if (previous === value) return;
+    latestDraft.current = { value, version: latestDraft.current.version + 1 };
+    setNarrative(value);
+    setInsertion(current => current && trackInsertion(current, previous, value));
+  }
+
+  function insert(proposal: string, expected: { value: string; version: number }) {
+    if (!editable || requestInFlight.current || expected.version !== latestDraft.current.version) return false;
+    const extra = (expected.value.length ? "\n\n" : "") + proposal;
+    if (expected.value.length + extra.length > noteLimit) return false;
+    updateNarrative(expected.value + extra);
+    setInsertion({ start: expected.value.length, text: extra, conflict: false });
+    setSection("note");
+    return true;
+  }
+
+  function undoInsertion() {
+    if (!insertion || insertion.conflict || !editable || requestInFlight.current) return;
+    const current = latestDraft.current.value;
+    const end = insertion.start + insertion.text.length;
+    if (current.slice(insertion.start, end) !== insertion.text) {
+      setInsertion({ ...insertion, conflict: true });
+      return;
+    }
+    updateNarrative(current.slice(0, insertion.start) + current.slice(end));
+    setInsertion(undefined);
+    setFeedback("Inserción deshecha.");
+  }
+
+  function closeCopilot(focusNote: boolean) {
+    setCopilotOpen(false);
+    if (focusNote) setSection("note");
+    requestAnimationFrame(() => {
+      if (focusNote && noteEditor.current) noteEditor.current.focus();
+      else copilotButton.current?.focus();
+    });
+  }
 
   function navigate(next: () => void) {
     if (requestInFlight.current) return;
@@ -134,7 +202,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, narrative: text });
       }
       setSaved(note);
-      setNarrative(note.narrative);
+      updateNarrative(note.narrative);
       // A successful mutation is authoritative even if the subsequent read fails.
       await refresh().catch(() => setFeedback("Borrador guardado. No fue posible actualizar la atención."));
     });
@@ -145,7 +213,8 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     await perform(async () => {
       const note = await request<Note>(`${path}/notes/${saved.id}`, { operation: "VALIDATE", version: saved.version });
       setSaved(note);
-      setNarrative(note.narrative);
+      updateNarrative(note.narrative);
+      setInsertion(undefined);
       await refresh().catch(() => setFeedback("Nota validada. No fue posible actualizar la atención."));
     });
   }
@@ -180,7 +249,11 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const status = busy ? "Actualizando atención…" : dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
   return <section className="journey-consultation">
     <header className="journey-attention-header">
-      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small></div>
+      <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small>
+        {copilotTrial && canTreat && <button type="button" className="journey-button" ref={copilotButton}
+          aria-expanded={copilotOpen} aria-controls={copilotOpen ? "journey-copilot" : undefined}
+          onClick={() => copilotOpen ? closeCopilot(false) : setCopilotOpen(true)}>Copiloto</button>}
+      </div>
       <div className="journey-attention-sub">
         <span className="journey-avatar" aria-hidden="true">{centerMark(centerName)}</span>
         <div><h1>{appointment.patientName ?? appointment.caseCode}</h1>
@@ -193,7 +266,8 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           {status}</span>
       </div>
     </header>
-    <div className="journey-attention-body">
+    <div className={`journey-attention-body${copilotOpen ? " journey-with-copilot" : ""}`}>
+      <div className="journey-attention-main">
       <div className="journey-tabs" role="tablist" aria-label="Atención">
         {(["prep", "note"] as const).map(tab => <button type="button" role="tab" id={`attention-tab-${tab}`} key={tab}
           tabIndex={tab === section ? 0 : -1} aria-selected={tab === section} aria-controls={`attention-panel-${tab}`}
@@ -216,7 +290,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           </> : <p className="journey-muted">No hay una nota validada anterior disponible para este caso.</p>}
         </div>
         <label>Mis apuntes para empezar <small>Temporales. Se eliminan al salir de la atención.</small>
-          <textarea rows={4} maxLength={8000} value={scratch} onChange={event => setScratch(event.target.value)}
+          <textarea ref={scratchEditor} rows={4} maxLength={noteLimit} value={scratch} onChange={event => setScratch(event.target.value)}
             placeholder="Qué quiere retomar al inicio…" /></label>
         <div><button className="journey-button primary" type="button" onClick={() => {
           setSection("note");
@@ -230,8 +304,8 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           {editable && <span className="journey-muted">{narrative.trim().split(/\s+/).filter(Boolean).length} palabras</span>}
         </div>
         {editable && <label htmlFor="session-note">Contenido de la nota
-          <textarea id="session-note" className="journey-note" maxLength={8000} rows={11} disabled={busy}
-            value={narrative} onChange={event => setNarrative(event.target.value)}
+          <textarea id="session-note" ref={noteEditor} className="journey-note" maxLength={noteLimit} rows={11} disabled={busy}
+            value={narrative} onChange={event => updateNarrative(event.target.value)}
             placeholder="Lo referido, la intervención, los acuerdos y la próxima cita…" /></label>}
         {!editable && saved && <p className="journey-narrative journey-previous">{saved.narrative}</p>}
         {!editable && !saved && <p className="journey-muted">Esta asignación permite consultar la preparación. La escritura requiere la asignación de profesional tratante.</p>}
@@ -255,9 +329,24 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
             disabled={dirty || busy} onClick={() => void validate()}>Validar nota</button>}
           {canTreat && encounter?.status === "OPEN" && <button type="button" className="journey-button"
             disabled={dirty || busy || unfinishedAddendum} onClick={() => setConfirmClose(true)}>Concluir atención</button>}
+          {!copilotOpen && editable && insertion && !insertion.conflict && <button className="journey-button" type="button"
+            disabled={busy} onClick={undoInsertion}>Deshacer inserción</button>}
         </div>
+        {!copilotOpen && editable && insertion?.conflict && <div role="alert" className="journey-error">
+          La inserción se editó. Revise esos cambios en la nota.
+          <button className="journey-button" type="button" onClick={() => setInsertion(undefined)}>Conservar edición</button>
+        </div>}
         {encounter?.status === "COMPLETED" && <p className="journey-muted">Atención concluida.{pending > 0 && " Documentación pendiente."}</p>}
       </section>
+      </div>
+      {copilotOpen && <CopilotPanel appointmentId={appointment.id} request={request} draftVersion={latestDraft.current.version}
+        getDraft={() => latestDraft.current} selectText={kind => {
+          const editor = kind === "draft" ? noteEditor.current : scratchEditor.current;
+          if (editor && editor.selectionEnd !== editor.selectionStart) return editor.value.slice(editor.selectionStart, editor.selectionEnd);
+          return kind === "draft" ? latestDraft.current.value : scratch;
+        }} insert={insert} close={closeCopilot} writable={editable && !busy}
+        undo={editable && insertion && !insertion.conflict ? undoInsertion : undefined}
+        undoConflict={editable && !!insertion?.conflict} discardUndo={() => setInsertion(undefined)} />}
     </div>
     {exit && <Decision title="Cambios sin guardar" busy={busy} onCancel={() => setExit(undefined)}>
       {(dirty || unfinishedAddendum) && <p>Guarde lo que escribió o descarte los cambios para continuar.</p>}

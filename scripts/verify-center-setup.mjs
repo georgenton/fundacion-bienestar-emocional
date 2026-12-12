@@ -258,6 +258,8 @@ export async function verifyCenterSetup({
   await owner.getByRole("heading", { name: "Agenda", exact: true }).waitFor();
   assert.equal(await button(owner, "Concentración").getAttribute("aria-pressed"), "true");
   const solo = await prisma.center.findUniqueOrThrow({ where: { slug: "consulta-individual-sintetica" } });
+  assert.equal((await call(owner, solo.id, "copilot/settings")).enabled, false);
+  assert.equal(await prisma.centerCopilot.count({ where: { centerId: solo.id } }), 0);
   assert.equal(await prisma.centerMembership.count({ where: { centerId: solo.id } }), 1);
   assert.equal(await prisma.accountInvitation.count({ where: { centerId: solo.id } }), 0);
   for (const action of ["revoke-membership", "disable"]) {
