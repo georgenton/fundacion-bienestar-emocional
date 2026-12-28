@@ -159,6 +159,14 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await admin.setViewportSize({ width: 1440, height: 900 });
   await button(admin, "Horario laboral").click();
   await admin.locator("#professional-hours:focus").waitFor();
+  const hours = admin.locator(".calendar-settings");
+  await hours.getByRole("heading", { name: "Horario del centro" }).waitFor();
+  await button(admin, "Añadir tramo").click();
+  await hours.getByRole("alert").waitFor();
+  await capture(admin, "b2-horario", 1440);
+  await capture(admin, "b2-horario-movil", 390);
+  await capture(admin, "b2-horario-minimo", 320);
+  await admin.setViewportSize({ width: 1440, height: 900 });
   await servicesEntry.click();
   await button(admin, "Centro").click();
   const display = admin.getByLabel("Nombre del centro", { exact: false });

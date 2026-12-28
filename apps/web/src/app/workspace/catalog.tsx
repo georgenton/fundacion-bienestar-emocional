@@ -1,5 +1,6 @@
 "use client";
 
+import { CenterHours } from "./center-hours";
 import { type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Navigate } from "./journey/consultation";
 import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog, type Service } from "../../lib/operations";
@@ -121,7 +122,7 @@ function PatientQuota({ service, changed }: { service: Service | undefined; chan
   const [count, setCount] = useState(service?.quotaCount ?? 1);
   return <fieldset className="offer-name quota">
     <legend>Límite de citas por paciente · opcional</legend>
-    <p>Solo configuración de ensayo. La agenda aún permite superar este límite.</p>
+    <p>Regla de ensayo por paciente y servicio. Cuentan las citas confirmadas y los apartados vigentes en Ecuador continental.</p>
     <div className="checks">
       {Object.entries({ "": "", ...periods }).map(([code, name]) =>
         <label key={code}><input type="radio" name="period" value={code} checked={period === code}
@@ -314,6 +315,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
         </details>
       </section>
 
+      {administrator && <CenterHours catalog={catalog} request={request} reload={reload} />}
       <section className="panel">
         <div className="section-heading"><h2 id="professional-hours" tabIndex={-1}>Disponibilidad</h2><small>America/Guayaquil</small></div>
         <label>Profesional para configurar<select value={professionalId} onChange={event => {

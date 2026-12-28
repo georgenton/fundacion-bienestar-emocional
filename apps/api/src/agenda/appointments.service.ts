@@ -1,3 +1,4 @@
+import { checkCapacity } from "./availability.js";
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
@@ -17,7 +18,7 @@ const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const appointmentFields = () => ({
   id: true, caseId: true, professionalId: true, serviceName: true, modality: true,
-  startsAt: true, endsAt: true, occupiedUntil: true, durationMinutes: true, marginMinutes: true,
+  room: true, startsAt: true, endsAt: true, occupiedUntil: true, durationMinutes: true, marginMinutes: true,
   currency: true, amountMinor: true, holdExpiresAt: true, status: true, attendance: true,
   cancellationParty: true, previousId: true, version: true,
   careCase: { select: { referenceCode: true } },
@@ -148,9 +149,10 @@ export class AppointmentsService {
         });
         if (!tariff) invalid("SERVICE_TARIFF_REQUIRED");
         const priceMinor = await this.requireAvailable(db, now, caseId, service.id, slot);
+        const room = await checkCapacity(db, now, slot, service.id, modality, caseId);
         return db.appointment.create({
           data: {
-            ...slot, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
+            ...slot, room, roomCenterId: room ? currentCenter() : null, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
             durationMinutes: service.durationMinutes, marginMinutes: service.marginMinutes,
             currency: tariff.currency, amountMinor: priceMinor ?? tariff.amountMinor, createdByAccountId: actor.accountId,
             holdExpiresAt: new Date(Math.min(now.getTime() + holdDuration, startsAt.getTime())),
@@ -171,8 +173,10 @@ export class AppointmentsService {
       requireFuture(appointment.startsAt, now);
       await this.requireCase(db, appointment.caseId, appointment);
       await this.requireAvailable(db, now, appointment.caseId, appointment.serviceId, appointment, id);
+      const room = await checkCapacity(db, now, appointment, appointment.serviceId, appointment.modality,
+        appointment.caseId, id, appointment.room);
       return db.appointment.update({
-        where: { id }, data: { status: "CONFIRMED", holdExpiresAt: null, version: { increment: 1 } },
+        where: { id }, data: { room, roomCenterId: room ? currentCenter() : null, status: "CONFIRMED", holdExpiresAt: null, version: { increment: 1 } },
         select: appointmentFields(),
       });
     });
@@ -195,12 +199,13 @@ export class AppointmentsService {
         await this.requireCase(db, original.caseId, original);
         const slot = slotFor(professionalId, startsAt, original.durationMinutes, original.marginMinutes);
         await this.requireAvailable(db, now, original.caseId, original.serviceId, slot, id);
+        const room = await checkCapacity(db, now, slot, original.serviceId, original.modality, original.caseId, id);
         await db.appointment.update({
           where: { id }, data: { status: "RESCHEDULED", changeReason: reason, version: { increment: 1 } },
         });
         return db.appointment.create({
           data: {
-            ...slot, previousId: id, caseId: original.caseId, serviceId: original.serviceId,
+            ...slot, room, roomCenterId: room ? currentCenter() : null, previousId: id, caseId: original.caseId, serviceId: original.serviceId,
             tariffId: original.tariffId, serviceName: original.serviceName, modality: original.modality,
             durationMinutes: original.durationMinutes, marginMinutes: original.marginMinutes,
             currency: original.currency, amountMinor: original.amountMinor, status: "CONFIRMED",

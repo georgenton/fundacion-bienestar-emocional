@@ -45,6 +45,12 @@ export class CatalogController {
     return this.catalog.eligibility(request.actor, body);
   }
 
+  @Post("schedule")
+  @Header("Cache-Control", "no-store, private")
+  schedule(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
+    return this.catalog.schedule(request.actor, body);
+  }
+
   @Post("hours")
   @Header("Cache-Control", "no-store, private")
   hours(@Req() request: AuthenticatedRequest, @Body() body: unknown) {

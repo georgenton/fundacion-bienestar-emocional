@@ -21,6 +21,12 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 }
 
 const errors: Record<string, string> = {
+  HOURS_OVERLAP: "Los bloques del mismo día no pueden cruzarse.",
+  CENTER_CLOSED: "El centro está cerrado para parte de esa franja.",
+  SCHEDULE_STALE: "El horario cambió en otra sesión. Recargue antes de volver a editar.",
+  ROOM_UNAVAILABLE: "No queda un consultorio disponible durante toda la sesión y su margen.",
+  SERVICE_QUOTA_EXCEEDED: "La persona alcanzó el cupo de este servicio en el período de destino.",
+  QUOTA_PERSON_UNRESOLVED: "Para comprobar el cupo se requiere un único paciente vigente.",
   CENTER_CARD_STALE: "Otra sesión cambió esta ficha. Compare la versión vigente antes de reintentar.",
   SYNTHETIC_PHONE_REQUIRED: "Use un teléfono ficticio con +5930 y ocho cifras.",
   SYNTHETIC_DOCUMENT_REQUIRED: "Use la longitud indicada y prefijo 000.",
@@ -168,4 +174,7 @@ export type Professional = {
   id: string; person: { displayName: string }; absences: Absence[];
   workingHours: { weekday: number; opensMinute: number; closesMinute: number }[];
 };
-export type Catalog = { published: boolean; services: Service[]; professionals: Professional[]; timezone: string };
+export type CenterSchedule = {
+  hours: { weekday: number; open: number; close: number }[]; closed: string[]; rooms: string[]; step: number;
+};
+export type Catalog = { schedule?: CenterSchedule | null; scheduleVersion?: number; published: boolean; services: Service[]; professionals: Professional[]; timezone: string };

@@ -9,7 +9,7 @@ import { VideoAccess } from "./portal";
 
 type Appointment = {
   id: string; caseId: string; startsAt: string; endsAt: string; occupiedUntil: string;
-  professionalId: string; serviceName: string; modality: Modality;
+  room: string | null; professionalId: string; serviceName: string; modality: Modality;
   currency: string; amountMinor: number; marginMinutes: number; holdExpiresAt: string | null;
   status: "HELD" | "CONFIRMED" | "CANCELLED" | "RESCHEDULED";
   attendance: "UNRECORDED" | "ATTENDED" | "NO_SHOW";
@@ -26,7 +26,8 @@ export function Agenda({
   request, catalog, canManage, initialCase, cases,
 }: { request: Requester; catalog: Catalog; canManage: boolean; initialCase: string; cases: CaseSummary[] }) {
   const [day, setDay] = useState(() => localDay());
-  const [range, setRange] = useState(1);
+  const [view, setView] = useState("1");
+  const range = view === "list" ? 7 : Number(view);
   const [filter, setFilter] = useState("");
   const [caseId, setCaseId] = useState(initialCase);
   const [rows, setRows] = useState<Appointment[]>([]);
@@ -81,7 +82,7 @@ export function Agenda({
       </div>
       <div className="agenda-toolbar">
         <label>Fecha de la agenda<input type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); }} /></label>
-        <label>Vista<select value={range} onChange={event => setRange(Number(event.target.value))}><option value={1}>Diaria</option><option value={7}>Semanal</option></select></label>
+        <label>Vista<select value={view} onChange={event => setView(event.target.value)}><option value={1}>Diaria</option><option value={7}>Semanal</option><option value="list">Lista de siete días</option></select></label>
         {canManage ? <label>Filtrar por profesional<select value={filter} onChange={event => setFilter(event.target.value)}>
           <ProfessionalOptions professionals={professionals} placeholder="Todos los profesionales" />
         </select></label> : null}
@@ -110,7 +111,10 @@ export function Agenda({
       {message ? <p className="status" role="status">{message}</p> : null}
       {error ? <p className="message" role="alert">{error}</p> : null}
       {!rows.length && !error ? <p className="muted">No hay citas visibles en este período.</p> : null}
-      {Array.from({ length: range }, (_, i) => moveDay(day, i)).map(date => {
+      {view === "list" ? rows.map(item => <div className="agenda-day" key={item.id}>
+        <strong>{dateLabel(item.startsAt)}</strong>
+        <AppointmentCard item={item} canManage={canManage} professionals={eligible(item.caseId)} mutate={mutate} request={request} />
+      </div>) : Array.from({ length: range }, (_, i) => moveDay(day, i)).map(date => {
         const items = rows.filter(row => localDay(row.startsAt) === date ||
           (date === day && localDay(row.startsAt) < day));
         return items.length ? <div key={date} className="agenda-day">
@@ -135,7 +139,7 @@ function AppointmentCard({ item, canManage, professionals, mutate, request }: {
     <article className="record appointment" data-appointment-status={item.status}>
       <div className="row-content">
         <div><strong>{timeLabel(item.startsAt)}–{timeLabel(item.endsAt)} · {item.serviceName}</strong>
-          <p>{item.professional.person.displayName} · {modalities[item.modality]}</p></div>
+          <p>{item.professional.person.displayName} · {modalities[item.modality]}{item.modality === "IN_PERSON" && (" · " + (item.room ?? "Sin consultorio asignado"))}</p></div>
         <span className={item.status === "HELD" ? "badge badge-waiting" : "badge"}>{states[item.status]}</span>
       </div>
       <p className="reference">{item.careCase.referenceCode}</p>
