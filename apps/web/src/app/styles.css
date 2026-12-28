@@ -70,6 +70,16 @@ select, textarea { width: 100%; min-height: 44px; padding: 10px 12px; border: 1p
 input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px solid #7ac69a; outline-offset: 2px; }
 button:disabled { cursor: wait; opacity: .65; }
 input[type="checkbox"] { width: auto; }
+.offer-name, .offer-team, .offer-visible { grid-column: 1 / -1; min-width: 0; }
+.offer-team { padding: 14px; border: 1px solid #b3c7be; border-radius: 14px; }
+.offer-team legend { font-weight: 700; }
+.offer-team > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 12px; align-items: center; }
+.offer-team > div + div { border-top: 1px solid #e1e6df; margin-top: 10px; padding-top: 10px; }
+.offer-team label:has([type="checkbox"]), label.offer-visible { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.offer-team input[type="checkbox"], .offer-visible input { width: 18px; height: 18px; flex: none; }
+.offer-team input { min-width: 0; }
+.action-form textarea { width: 100%; min-width: 0; font: inherit; padding: 12px; border-radius: 10px; }
+.action-form textarea:focus-visible { outline: 3px solid #427b69; outline-offset: 2px; }
 .checks { display: grid; gap: 8px; align-content: start; }
 .checks label { display: flex; align-items: center; gap: 8px; }
 .search-form, .agenda-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
@@ -185,3 +195,59 @@ input[type="checkbox"] { width: auto; }
   .setup-summary dt { color: #166a70; }
   .setup-previews.journey-shell { grid-template-columns: 1fr 1fr; }
 }
+
+.service-settings .offer-list { margin-bottom: 24px; }
+.offer-list .section-heading, .offer-pages, .quota-controls, .duration-options > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.offer-list .section-heading { justify-content: space-between; }
+.offer-list input { margin-block: 6px 14px; }
+.offer-list table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.offer-list caption { caption-side: top; text-align: left; padding-bottom: 10px; }
+.offer-list th, .offer-list td { text-align: left; padding: 12px 6px; border-bottom: 1px solid #dae4dd; }
+.offer-list :is(th, td):not(:first-child) { white-space: nowrap; overflow-wrap: normal; }
+.offer-list tbody th { overflow-wrap: anywhere; }
+.offer-list small { display: block; width: fit-content; font-size: 12px; color: #355f56; font-weight: 560; }
+.offer-list tr[aria-current] { background: #edf6f3; }
+.offer-pages { justify-content: flex-end; margin-top: 12px; }
+.offer-pages label { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+.offer-pages select { width: auto; }
+.offer-pages button { min-width: 42px; font-size: 19px; }
+.service-editor h3 { overflow-wrap: anywhere; }
+.service-editor h4 { margin: .3em 0; font-size: 18px; }
+.service-editor .offer-name { grid-column: 1 / -1; }
+.service-editor :is(.duration-options, .quota) { display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid #cbd7cd; border-radius: 10px; }
+.service-editor .quota .checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.service-editor .quota label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.service-editor .quota input[type="radio"] { width: 20px; height: 20px; padding: 0; margin: 0; accent-color: #18646a; }
+.service-editor textarea { min-height: 108px; }
+.service-editor > h3 { scroll-margin-top: 15px; }
+.service-editor legend { font-weight: 700; }
+.duration-options button { padding: 8px 10px; }
+.duration-options button[aria-pressed="true"] { color: white; background-color: #18646a; }
+.duration-options input, .quota-controls input { width: 86px; }
+.individual-price { display: grid; gap: 6px; }
+.offer-team .individual-price small { color: #425952; }
+.offer-team input:disabled { opacity: .45; }
+.service-settings .panel { overflow-wrap: anywhere; }
+@media (max-width: 640px), (min-width: 861px) and (max-width: 1060px) {
+  .offer-list :is(table, caption, tbody) { display: block; width: 100%; }
+  .offer-list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid #dde4dd; }
+  .offer-list thead { position: absolute; width: 1px; height: 1px; clip-path: inset(100%); overflow: hidden; }
+  .offer-list td, .offer-list th { border: none; padding-block: 7px; }
+  .offer-list tbody th { grid-column: 1 / -1; }
+  .offer-list td:last-child { grid-column: 2; grid-row: 2 / 4; }
+}
+
+.service-settings [hidden] { display: none; }
+.service-editor .quota :is(input, button) { max-width: 100%; }
+.service-editor .action-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr)); }
+.service-editor .offer-team p { margin-bottom: 12px; }
+.service-editor .offer-team small { display: block; }
+.service-editor button:disabled { cursor: wait; }
+.service-editor .quota button:disabled { cursor: default; }
+.service-editor .quota > p { margin: .5rem 0; }
+.service-editor fieldset.offer-team { padding: 14px; }

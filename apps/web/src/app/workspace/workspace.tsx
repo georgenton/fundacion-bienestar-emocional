@@ -24,7 +24,7 @@ import { CopilotSettings } from "./copilot-settings";
 type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
-const emptyCatalog: Catalog = { services: [], professionals: [], timezone: "America/Guayaquil" };
+const emptyCatalog: Catalog = { published: false, services: [], professionals: [], timezone: "America/Guayaquil" };
 
 export function Workspace({ onSessionError, signOut, name, center, centers, switchCenter, paymentAttempts, initialAgenda, trial, canCreateCenter }: {
   onSessionError: (code: string) => void; signOut: () => void; name: string;
@@ -37,6 +37,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   const [scope, setScope] = useState<SessionScope>();
   const [pane, setPane] = useState<Pane>("cases");
   const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
+  const [loaded, setLoaded] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [initialCase, setInitialCase] = useState("");
   const [message, setMessage] = useState("");
@@ -86,6 +87,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
         if (!controller.signal.aborted) {
           setCases(visible);
           setCatalog(configuration);
+          setLoaded(true);
         }
       } catch (error) {
         if (!controller.signal.aborted) setMessage(explain(error));
@@ -95,7 +97,10 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     return () => controller.abort();
   }, [request, initialAgenda]);
 
-  const reloadCatalog = async () => setCatalog(await request<Catalog>("agenda/catalog"));
+  async function reloadCatalog() {
+    setCatalog(await request<Catalog>("agenda/catalog"));
+    setLoaded(true);
+  }
   const canManageAgenda = scope?.capabilities.includes("agenda:manage") ?? false;
   const canSeeAgenda = canManageAgenda || scope?.roleCodes.some(role => role === "PATIENT" || role === "PROFESSIONAL");
   const canSeePeople = scope?.capabilities.includes("person:manage");
@@ -178,7 +183,13 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
-      {pane === "catalog" && canConfigure ? <CatalogPane request={request} catalog={catalog} reload={reloadCatalog} /> : null}
+      {pane === "catalog" && canConfigure && (loaded
+        ? <CatalogPane guard={guard} slug={center.slug} administrator={scope.roleCodes.includes("OPERATIONS_ADMIN")}
+            request={request} catalog={catalog} reload={reloadCatalog} />
+        : message ? <button type="button" onClick={() => {
+            setMessage("");
+            void reloadCatalog().catch(error => setMessage(explain(error)));
+          }}>Volver a cargar los servicios</button> : <p role="status">Cargando servicios…</p>)}
       {pane === "catalog" && trial && scope.roleCodes.includes("OPERATIONS_ADMIN") && <CopilotSettings request={request} />}
       {pane === "team" && canInvite ? <CenterTeam request={request} finance={scope.capabilities.includes("finance:grant")} /> : null}
   </>;

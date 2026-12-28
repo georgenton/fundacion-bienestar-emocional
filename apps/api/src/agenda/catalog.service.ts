@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { activeAccount, activeRole, capabilities, centerMembershipScope, type ActorContext } from "@fbe/access-policy";
 import { AppointmentModality, centerPrisma as prisma, type Prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
@@ -7,6 +7,29 @@ import { agendaTransaction } from "./agenda-transaction.js";
 
 const capability = capabilities.agendaConfigure;
 
+function parseOffer(value: unknown) {
+  const input = object(value);
+  const keys = ["description", "amountMinor", "published", "team", "quota"];
+  if (Object.keys(input).some(key => !keys.includes(key))) invalid();
+  const published = flag(input.published);
+  const description = text(input.description, published ? 1 : 0, 500);
+  const quota = input.quota == null ? null : object(input.quota);
+  if (quota && Object.keys(quota).some(key => !["period", "count"].includes(key))) invalid();
+  const quotaPeriod = quota && choice(quota.period, ["DAY", "WEEK", "MONTH"]);
+  const quotaCount = quota && integer(quota.count, 1, 20);
+  const amountMinor = input.amountMinor === null ? null : integer(input.amountMinor, 0, 100_000_000);
+  if (!Array.isArray(input.team) || input.team.length > 100) invalid();
+  const team = input.team.map(entry => {
+    const member = object(entry);
+    if (Object.keys(member).some(key => key !== "professionalId" && key !== "priceMinor")) invalid();
+    const priceMinor = member.priceMinor === null ? null : integer(member.priceMinor, 0, 100_000_000);
+    return { professionalId: uuid(member.professionalId), priceMinor };
+  });
+  if (new Set(team.map(member => member.professionalId)).size !== team.length) invalid();
+  if (published && (!team.length || !amountMinor || team.some(member => member.priceMinor === 0))) invalid("PUBLICATION_INVALID");
+  return { published, description, amountMinor, team, quotaPeriod, quotaCount };
+}
+
 @Injectable()
 export class CatalogService {
   constructor(private readonly policy: AccessPolicyService) {}
@@ -14,18 +37,19 @@ export class CatalogService {
   async catalog(actor: ActorContext) {
     await this.policy.requireCapability(actor, capability, "ServiceDefinition");
     const now = new Date();
-    const [services, professionals] = await Promise.all([
+    const [publication, services, professionals] = await Promise.all([
+      prisma.centerCatalog.findUnique({ where: { centerId: actor.centerId } }),
       prisma.serviceDefinition.findMany({
-        orderBy: [{ enabled: "desc" }, { name: "asc" }], take: 100,
+        orderBy: [{ enabled: "desc" }, { name: "asc" }],
         include: {
-          professionals: { select: { professionalId: true, enabled: true } },
-          tariffs: { orderBy: { startsAt: "desc" }, take: 20 },
+          professionals: { select: { professionalId: true, enabled: true, priceMinor: true } },
+          tariffs: { orderBy: { startsAt: "desc" } },
         },
       }),
       prisma.centerMembership.findMany({
         where: { ...centerMembershipScope(actor.centerId), account: { status: "ACTIVE" },
           person: { synthetic: true, archivedAt: null }, roles: { some: activeRole("PROFESSIONAL", now) } },
-        orderBy: { person: { displayName: "asc" } }, take: 100,
+        orderBy: { person: { displayName: "asc" } },
         select: {
           accountId: true, person: { select: { displayName: true } },
           account: { select: {
@@ -35,36 +59,77 @@ export class CatalogService {
         },
       }),
     ]);
-    return { services, professionals: professionals.map(({ accountId, account, person }) => ({
+    return { published: publication?.published ?? false,
+      services: services.map(({ creationKey, tariffs, ...service }) => ({
+        ...service, tariffs: tariffs.slice(0, 20), currentPrice: tariffs.find(rate => rate.startsAt <= now)?.amountMinor ?? null,
+      })), professionals: professionals.map(({ accountId, account, person }) => ({
       id: accountId, person, ...account,
     })), timezone: "America/Guayaquil" };
   }
 
+  async publication(actor: ActorContext, body: unknown) {
+    const input = object(body);
+    if (Object.keys(input).some(key => key !== "published")) invalid();
+    const published = flag(input.published);
+    return this.configure(actor, "CATALOG_PUBLICATION", "CenterCatalog", async (db, now) => {
+      await this.requireAdministrator(db, actor, now);
+      return db.centerCatalog.upsert({
+        where: { centerId: actor.centerId }, create: { centerId: actor.centerId, published }, update: { published },
+        select: { published: true },
+      });
+    }, () => actor.centerId);
+  }
+
   async saveService(actor: ActorContext, body: unknown) {
     const input = object(body);
+    const keys = ["id", "name", "enabled", "modalities", "durationMinutes", "marginMinutes", "offer", "creationKey"];
+    if (Object.keys(input).some(key => !keys.includes(key))) invalid();
     const id = input.id === undefined ? undefined : uuid(input.id);
+    const offer = input.offer === undefined ? null : parseOffer(input.offer);
+    const creationKey = !id && offer ? uuid(input.creationKey) : null;
     const enabled = flag(input.enabled);
+    if (offer?.published && !enabled) invalid("PUBLICATION_INVALID");
     if (!Array.isArray(input.modalities) || input.modalities.length > 2) invalid();
     const modalities = [...new Set(input.modalities.map(value => choice(value, Object.values(AppointmentModality))))];
     if (enabled && !modalities.length) invalid("SERVICE_MODALITY_REQUIRED");
-    const data = {
+    const data: Prisma.ServiceDefinitionUncheckedCreateInput = {
       name: text(input.name, 3, 100), enabled, modalities,
       durationMinutes: integer(input.durationMinutes, 5, 240),
       marginMinutes: integer(input.marginMinutes, 0, 120),
+      ...(!enabled ? { published: false } : {}),
     };
-    return this.configure(actor, "SERVICE_SAVE", "ServiceDefinition", async (db) => {
-      if (id) await this.requireService(db, id);
-      return id ? db.serviceDefinition.update({ where: { id }, data }) : db.serviceDefinition.create({ data });
+    return this.configure(actor, "SERVICE_SAVE", "ServiceDefinition", async (db, now) => {
+      if (id) await this.requireService(db, id, actor, now);
+      if (creationKey && await db.serviceDefinition.findUnique({
+        where: { centerId_creationKey: { centerId: actor.centerId, creationKey } }, select: { id: true },
+      })) throw new ConflictException({ code: "SERVICE_ALREADY_SAVED" });
+
+      if (offer) {
+        if (offer.published || offer.quotaPeriod || offer.team.some(item => item.priceMinor !== null)) {
+          await this.requireAdministrator(db, actor, now);
+        }
+        data.quotaPeriod = offer.quotaPeriod;
+        data.quotaCount = offer.quotaCount;
+        data.publicDescription = offer.description;
+        data.published = offer.published;
+      }
+      const service = id ? await db.serviceDefinition.update({ where: { id }, data })
+        : await db.serviceDefinition.create({ data: { ...data, creationKey } });
+      if (offer) await this.applyOffer(db, service.id, offer, now);
+      // Preserve the agenda contract used by reception and the appointment fixtures.
+      const { creationKey: _key, ...saved } = service;
+      return saved;
     }, result => result.id);
   }
 
   async eligibility(actor: ActorContext, body: unknown) {
     const input = object(body);
+    if (Object.keys(input).some(key => !["serviceId", "professionalId", "enabled"].includes(key))) invalid();
     const serviceId = uuid(input.serviceId);
     const professionalId = uuid(input.professionalId);
     const enabled = flag(input.enabled);
     return this.configure(actor, "SERVICE_ELIGIBILITY_SET", "ServiceDefinition", async (db, now) => {
-      await this.requireService(db, serviceId);
+      await this.requireService(db, serviceId, actor, now);
       await this.requireProfessional(db, professionalId, now);
       return db.serviceProfessional.upsert({
         where: { serviceId_professionalId: { serviceId, professionalId } },
@@ -98,11 +163,12 @@ export class CatalogService {
   async tariff(actor: ActorContext, body: unknown) {
     const input = object(body);
     const serviceId = uuid(input.serviceId);
+    if (Object.keys(input).some(key => !["serviceId", "currency", "amountMinor", "startsAt"].includes(key))) invalid();
     const currency = choice(input.currency, ["USD"]);
     const amountMinor = integer(input.amountMinor, 0, 100_000_000);
     const startsAt = input.startsAt === undefined ? undefined : instant(input.startsAt);
     return this.configure(actor, "SERVICE_TARIFF_VERSION", "ServiceTariff", async (db, now) => {
-      await this.requireService(db, serviceId);
+      await this.requireService(db, serviceId, actor, now);
       const data = { serviceId, currency, amountMinor, startsAt: startsAt ?? now };
       const existing = await db.serviceTariff.findUnique({
         where: { serviceId_startsAt: { serviceId, startsAt: data.startsAt } }, select: { id: true },
@@ -161,9 +227,46 @@ export class CatalogService {
     if (!professional) invalid("PROFESSIONAL_NOT_ELIGIBLE");
   }
 
-  private async requireService(db: Prisma.TransactionClient, id: string) {
-    const service = await db.serviceDefinition.findUnique({ where: { id }, select: { id: true } });
+  private async requireAdministrator(db: Prisma.TransactionClient, actor: ActorContext, now: Date) {
+    if (!actor.roleCodes.includes("OPERATIONS_ADMIN") || !await db.accountRole.findFirst({
+      where: { accountId: actor.accountId, centerId: actor.centerId, ...activeRole("OPERATIONS_ADMIN", now) },
+    })) throw new ForbiddenException({ code: "CAPABILITY_REQUIRED" });
+  }
+
+  private async applyOffer(db: Prisma.TransactionClient, serviceId: string, offer: ReturnType<typeof parseOffer>, now: Date) {
+    const current = await db.serviceTariff.findFirst({
+      where: { serviceId, startsAt: { lte: now } }, orderBy: { startsAt: "desc" },
+    });
+    if (offer.amountMinor !== null && (current?.amountMinor !== offer.amountMinor || current?.currency !== "USD")) {
+      await db.serviceTariff.create({ data: { serviceId, startsAt: now, currency: "USD", amountMinor: offer.amountMinor } });
+    }
+    const ids = offer.team.map(member => member.professionalId);
+    if (ids.length) {
+      const eligible = await db.userAccount.count({
+        where: { id: { in: ids }, ...activeAccount("PROFESSIONAL", now) },
+      });
+      if (eligible !== ids.length) invalid("PROFESSIONAL_NOT_ELIGIBLE");
+    }
+    await db.serviceProfessional.updateMany({
+      where: { serviceId, professionalId: { notIn: ids } }, data: { enabled: false, priceMinor: null },
+    });
+    for (const member of offer.team) {
+      await db.serviceProfessional.upsert({
+        where: { serviceId_professionalId: { serviceId, professionalId: member.professionalId } },
+        create: { serviceId, ...member }, update: { enabled: true, priceMinor: member.priceMinor },
+      });
+    }
+  }
+
+  private async requireService(db: Prisma.TransactionClient, id: string, actor: ActorContext, now: Date) {
+    const service = await db.serviceDefinition.findUnique({
+      where: { id, centerId: actor.centerId },
+      select: { published: true, quotaPeriod: true, professionals: {
+        where: { priceMinor: { not: null } }, select: { enabled: true }, take: 1,
+      } },
+    });
     if (!service) throw new NotFoundException({ code: "SERVICE_NOT_AVAILABLE" });
+    if (service.published || service.quotaPeriod || service.professionals.length) await this.requireAdministrator(db, actor, now);
   }
 
   private conflicts(

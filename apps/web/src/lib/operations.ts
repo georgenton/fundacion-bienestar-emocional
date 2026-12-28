@@ -21,6 +21,8 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 }
 
 const errors: Record<string, string> = {
+  PUBLICATION_INVALID: "Para publicar, habilite el servicio y complete descripción, precio y al menos un profesional.",
+  SERVICE_ALREADY_SAVED: "Este envío ya se guardó. Recargue los servicios antes de editarlo.",
   CAPABILITY_REQUIRED: "Su perfil no permite esta operación.",
   COPILOT_DISABLED: "Desactivado por el centro",
   COPILOT_SETTINGS_CHANGED: "La configuración del copiloto cambió en otra sesión. Recárguela antes de volver a editar.",
@@ -152,12 +154,13 @@ export type CaseSummary = {
 export type Tariff = { id: string; startsAt: string; amountMinor: number; currency: string };
 export type Service = {
   id: string; name: string; enabled: boolean; modalities: Modality[]; durationMinutes: number;
-  marginMinutes: number; tariffs: Tariff[];
-  professionals: { professionalId: string; enabled: boolean }[];
+  quotaPeriod: "DAY" | "WEEK" | "MONTH" | null; quotaCount: number | null;
+  marginMinutes: number; tariffs: Tariff[]; published: boolean; publicDescription: string; currentPrice: number | null;
+  professionals: { professionalId: string; enabled: boolean; priceMinor: number | null }[];
 };
 export type Absence = { id: string; startsAt: string; endsAt: string; professionalId: string };
 export type Professional = {
   id: string; person: { displayName: string }; absences: Absence[];
   workingHours: { weekday: number; opensMinute: number; closesMinute: number }[];
 };
-export type Catalog = { services: Service[]; professionals: Professional[]; timezone: string };
+export type Catalog = { published: boolean; services: Service[]; professionals: Professional[]; timezone: string };

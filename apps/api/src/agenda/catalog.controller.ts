@@ -15,6 +15,12 @@ export class CatalogController {
     return this.catalog.catalog(request.actor);
   }
 
+  @Post("publication")
+  @Header("Cache-Control", "no-store, private")
+  publication(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
+    return this.catalog.publication(request.actor, body);
+  }
+
   @Post("services")
   @Header("Cache-Control", "no-store, private")
   service(@Req() request: AuthenticatedRequest, @Body() body: unknown) {

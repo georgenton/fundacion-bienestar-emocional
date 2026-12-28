@@ -12,6 +12,7 @@ import { InvitationsService } from "./invitations/invitations.service.js";
 
 import { PeopleCasesController } from "./operations/people-cases.controller.js";
 import { PeopleCasesService } from "./operations/people-cases.service.js";
+import { PublicCatalogController } from "./agenda/public-catalog.controller.js";
 import { CatalogController } from "./agenda/catalog.controller.js";
 import { CatalogService } from "./agenda/catalog.service.js";
 
@@ -34,7 +35,7 @@ import { PortalService } from "./portal/portal.service.js";
 
 @Module({
   controllers: [HealthController, MeController, CasesController, AccountsController, InvitationsController, CenterSetupController,
-    PeopleCasesController, CatalogController, AppointmentsController, ClinicalController, CopilotController, EconomyController, PortalController],
+    PeopleCasesController, CatalogController, PublicCatalogController, AppointmentsController, ClinicalController, CopilotController, EconomyController, PortalController],
   providers: [SessionGuard, AccessPolicyService, AccountsService, InvitationsService, PeopleCasesService, CatalogService, AppointmentsService,
     ClinicalCoordinationService, ClinicalRecordsService, CopilotService, ConsentsService, DocumentsService, PracticesService, EconomyService, PortalService],
 })

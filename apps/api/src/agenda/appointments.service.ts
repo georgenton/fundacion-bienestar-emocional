@@ -147,12 +147,12 @@ export class AppointmentsService {
           orderBy: { startsAt: "desc" },
         });
         if (!tariff) invalid("SERVICE_TARIFF_REQUIRED");
-        await this.requireAvailable(db, now, caseId, service.id, slot);
+        const priceMinor = await this.requireAvailable(db, now, caseId, service.id, slot);
         return db.appointment.create({
           data: {
             ...slot, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
             durationMinutes: service.durationMinutes, marginMinutes: service.marginMinutes,
-            currency: tariff.currency, amountMinor: tariff.amountMinor, createdByAccountId: actor.accountId,
+            currency: tariff.currency, amountMinor: priceMinor ?? tariff.amountMinor, createdByAccountId: actor.accountId,
             holdExpiresAt: new Date(Math.min(now.getTime() + holdDuration, startsAt.getTime())),
           },
           select: appointmentFields(),
@@ -322,7 +322,7 @@ export class AppointmentsService {
           AND: [activeAccount("PROFESSIONAL", now), activeAccount("PROFESSIONAL", startsAt)],
         },
       },
-      select: { professionalId: true },
+      select: { priceMinor: true },
     });
     if (!eligible) invalid("PROFESSIONAL_NOT_ELIGIBLE");
 
@@ -362,5 +362,6 @@ export class AppointmentsService {
         ${occupiedUntil}::timestamptz, ${exclude ?? null}::uuid) AS occupied
     `;
     if (slotState?.occupied) conflict("APPOINTMENT_CONFLICT");
+    return eligible.priceMinor;
   }
 }

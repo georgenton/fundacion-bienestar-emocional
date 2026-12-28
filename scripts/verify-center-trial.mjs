@@ -11,6 +11,7 @@ import { caseActions, FOUNDATION_CENTER_ID as foundation } from "@fbe/access-pol
 import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
 import { verifyCenterSetup } from "./verify-center-setup.mjs";
+import { verifyPublicPricing, verifyCatalogEditor } from "./verify-catalog.mjs";
 import { verifyCopilot } from "./verify-copilot.mjs";
 
 const web = process.env.WEB_ORIGIN;
@@ -305,7 +306,11 @@ try {
   phase = "agenda conflict and isolated idempotency";
   const sameKey = randomUUID();
   const hold = (site, startsAt, requestId) => ({ caseId: site.care.id, professionalId: shared.accountId, startsAt, requestId });
+  phase = "catalog RLS, publication and pricing";
+  await verifyPublicPricing({ a, b, shared, admin, accounting, clinician, exclusive, desk, api, call });
+  phase = "appointment conflict and professional pricing";
   const firstHold = await call(desk, foundation, "agenda/appointments/hold", hold(a, firstTime, sameKey));
+  assert.equal(firstHold.amountMinor, 1735);
   const occupied = await call(desk, horizon, "agenda/appointments/hold", hold(b, firstTime, sameKey), 409);
   assert.deepEqual(occupied, { statusCode: 409, code: "APPOINTMENT_CONFLICT" });
   const secondHold = await call(desk, horizon, "agenda/appointments/hold", hold(b, secondTime, sameKey));
@@ -353,7 +358,7 @@ try {
   assert.notEqual(a.receipt.id, b.receipt.id);
   for (const [site, other] of [[a, b], [b, a]]) {
     const ledger = await call(accounting, site.centerId, "economy");
-    assert.deepEqual(ledger.obligations.map(item => [item.id, item.appliedMinor, item.dueMinor]), [[site.obligation.id, 600, 1400]]);
+    assert.deepEqual(ledger.obligations.map(item => [item.id, item.appliedMinor, item.dueMinor]), [[site.obligation.id, 600, site === a ? 1135 : 1400]]);
     assert.deepEqual(new Set(ledger.receipts.map(item => item.id)), new Set([site.receipt.id, site.donation.id]));
     assert.equal(ledger.receipts.find(item => item.id === site.donation.id).obligationId, null);
     await call(clinician, site.centerId, `clinical/cases/${other.care.id}`, undefined, 404);
@@ -519,6 +524,11 @@ try {
   await verifyCopilot({ a, b, clinician, otherTab, admin, exclusive, runtime, actors, evidence, api, call, button,
     select, openNote, revised, secondText });
 
+  phase = "catalog editor, price snapshots and anonymous Chromium";
+  const editor = await login(actors.operationsAdmin, f.name);
+  await verifyCatalogEditor({ a, b, shared, admin: editor, browser, web, api, call, button, evidence, prisma });
+  await editor.context().close();
+
   if (process.env.FBE_COPILOT_PREVIEW === "true") {
     phase = "manual copilot preview";
     await previewCopilot(admin);
@@ -529,6 +539,9 @@ try {
     await call(admin, horizon, `accounts/${shared.accountId}/disable`, {}, 409);
     await call(admin, horizon, `accounts/${shared.accountId}/revoke-membership`, {});
     await call(otherTab, horizon, "me", undefined, 403);
+    await call(otherTab, horizon, "agenda/catalog", undefined, 403);
+    await call(otherTab, horizon, "agenda/catalog/publication", { published: false }, 403);
+    assert.deepEqual((await call(admin, null, "public/catalog/horizonte-ensayo")).services, []);
     await note(otherTab).fill("Edición ficticia después de la revocación.");
     await button(otherTab, "Guardar borrador").click();
     await otherTab.getByRole("alert").filter({ hasText: /membresía en este centro no está activa/i }).waitFor();
