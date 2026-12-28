@@ -1,6 +1,6 @@
 # Primera entrega de servicios y catálogo público
 
-Refs #39 · PR [#49](https://github.com/georgenton/fundacion-bienestar-emocional/pull/49) · L02 (T07 y T08), datos ficticios. Rama `codex/39-paridad-servicios-catalogo` sobre [e0195c366bd5449ec6f7b3d8c901ee9b9530741f](https://github.com/georgenton/fundacion-bienestar-emocional/commit/e0195c366bd5449ec6f7b3d8c901ee9b9530741f). Base con PR #45. PR #46 independiente. [Implementación y pruebas B1](https://github.com/georgenton/fundacion-bienestar-emocional/commit/4e09e234d8663789182678384f7dbe6e1adf4151). La matriz identifica la implementación. El cuerpo de la PR identifica la cabecera de auditoría, que añade la trazabilidad documental. Antes de reproducir, compare `git rev-parse HEAD` con esa cabecera y compruebe `git status --porcelain`.
+Refs #39 · PR [#49](https://github.com/georgenton/fundacion-bienestar-emocional/pull/49) · L02 (T07 y T08), datos ficticios. Rama `codex/39-paridad-servicios-catalogo` sobre [e0195c366bd5449ec6f7b3d8c901ee9b9530741f](https://github.com/georgenton/fundacion-bienestar-emocional/commit/e0195c366bd5449ec6f7b3d8c901ee9b9530741f). Base con PR #45. PR #46 independiente. [Implementación y pruebas B1](https://github.com/georgenton/fundacion-bienestar-emocional/commit/4e09e234d8663789182678384f7dbe6e1adf4151). C01 identifica la corrección del editor y las demás filas conservan su revisión de origen. El cuerpo de la PR identifica la cabecera de auditoría, que añade la trazabilidad documental. Antes de reproducir, compare `git rev-parse HEAD` con esa cabecera y compruebe `git status --porcelain`.
 
 ## Evidencia, recorridos y diseño
 
@@ -24,8 +24,44 @@ U01, U22, U23 y V01 se ejercitan parcialmente. La precedencia de precios y la pe
 Se consultaron la especificación del 28 de diciembre, el inventario UI-001 a UI-017, los tokens, los archivos de marca y la fuente editable. La consulta autorizada de la referencia se limitó al listado y el formulario nuevo vacío. Se contrastaron encabezados, orden de columnas, paginación, precio por sesión, duración, descripción de 500 caracteres, profesional, visibilidad y cuatro períodos. Se canceló el formulario. Las reglas de guardado, la precedencia y la retirada conservan su carácter de decisiones implementadas en FBE.
 
 - UI-003 a UI-005. Listado filtrable, duración por botones y campo de minutos para conservar servicios anteriores, edición de precios por profesional, contador, límites y confirmación al descartar. Se decidió publicación explícita y privada al inicio. Se mantienen los controles internos de agenda y las tarifas programadas.
-- UI-010 a UI-012 y UI-014. Marca y activos FBE del repositorio. Catálogo, descripción, selección de profesional y precio efectivo. Con una opción, la selección es automática. La carga, ausencia, vacío y reintento forman parte de UI-015. El aviso de cambios cubre la salida del editor, con cambio de centro aún por cotejar en UI-017.
+- UI-010 a UI-012 y UI-014. Marca y activos FBE del repositorio. Catálogo, descripción, selección de profesional y precio efectivo. Con una opción, la selección es automática. La carga, ausencia, vacío y reintento forman parte de UI-015. La salida del editor y el cambio de centro se detallan en UI-017 de la tabla inferior.
 - El paquete B1 es un prototipo. La interfaz administrativa conserva la navegación de Configuración existente. Siguen pendientes el marco lateral completo, UI-007 a UI-009, teléfono y horario autorizados, el diseño de confirmación de retiro, la aceptación institucional y el cotejo visual independiente. El paso de agenda está fuera del corte. Se evita presentar horas, reservas o cupos operativos sin un servidor que los ejecute.
+
+## Corrección tras la auditoría de la PR #49
+
+La revisión independiente de ChatGPT del 28 de diciembre solicitó corregir dos pérdidas de borrador en [la versión auditada](https://github.com/georgenton/fundacion-bienestar-emocional/commit/a08a2a91f6e68e561b1e6124734ff45bb8eeccfd). Se conservaron esa historia, las migraciones, las políticas, la API y el contrato de clave de alta. El SHA de implementación de la corrección figura en C01 y la cabecera para nueva auditoría figura en la PR.
+
+| Hallazgo | Reproducción con Chromium en la versión auditada | Cambio y regresión de navegador |
+| --- | --- | --- |
+| F49-UI-01 | Se retuvo la respuesta 201 de A tras comprobar la escritura mediante otra lectura de la API. Regresar permitió editar B. Al liberar A, B tomó el nombre de A y perdió el indicador de cambios. | Regresar queda deshabilitado desde el envío hasta que termina la relectura. La protección de Workspace bloquea módulo, selector y cierre mientras se muestra el aviso de guardado. La lista y el alta quedan fuera de alcance hasta terminar. El ensayo retiene por separado POST y GET y prueba ambas respuestas lentas y ambos errores. Después se comprueba el regreso limpio, otro servicio y un alta vacía. |
+| F49-UI-02 | Cambiar a Casos o al segundo centro y volver dejó el valor persistido. Chromium registró cero confirmaciones en ambos casos. | Se registra la protección de navegación compartida. Ante cambios, cancelar conserva nombre, precio, excepción, equipo y cupo en el centro. Aceptar descarta. Se prueban Regresar, Casos, centro y cierre de sesión. La recarga de la pestaña usa el aviso nativo mientras hay edición o envío. Al desmontar se retiran las protecciones. |
+| F49-VIS-01 | La evidencia de escritorio exhibía cortes dentro de encabezados, importe y acción. | Se permite partir los nombres largos y se conservan juntos precio, duración y acción. Se comprueban las líneas y el ancho de celda a 1440, 390 y 320 px. En móvil la cabecera permanece fuera de la vista y se usa el reflujo por filas. |
+
+Para reproducir, ejecute el ensayo de dos centros de esta guía con la carpeta de evidencia. La ruta automatizada inicia la sesión de Administración con MFA en Chromium. La respuesta retenida del servidor corresponde a una petición real. Un 503 simulado en el envío evita la escritura y otro en la lectura posterior llega después de confirmar la escritura. El segundo escenario exige releer antes de anunciar éxito. El fallo mantiene el mismo editor, sus datos y la posibilidad de volver a intentar. La prueba de alta mantiene la misma clave al perder la respuesta y comprueba una sola fila tras el conflicto. Las operaciones de agenda, precios históricos y permisos usan la API y PostgreSQL reales, locales y sintéticos.
+
+## Cotejo B1 por pantalla
+
+Fuente de Claude Design del 28 de diciembre de 2026. El archivo original y su manifiesto se entregan a la persona auditora en el paquete privado. La tabla se basa en `B1_especificacion.md`, `B1_inventario_UI.csv`, los tokens, la marca y el prototipo editable. El estado describe la parte implementada y revisada en esta PR. El contraste visual independiente y la aceptación institucional siguen pendientes.
+
+| UI-ID | Ruta o componente | Implementación comprobable o reutilizada | Diferencia pendiente |
+| --- | --- | --- | --- |
+| UI-001 | `Workspace` → Configuración | Parcial. Navegación existente por rol | Marco lateral, barra y agrupación B1 |
+| UI-002 | `Workspace` → Centro de trabajo | Parcial. Selector de centros con membresía vigente | Selector de rol de demostración y presentación B1 |
+| UI-003 | `ServiceDirectory` | Parcial. Filtro, filas, paginación, precio, duración y Editar | Acciones de baja y estados específicos de B1 |
+| UI-004 | `CatalogPane` → Nuevo servicio | Parcial. Nombre, descripción, precios, equipo, duración, modalidad y cupo | Publicación explícita, barra fija y detalle de validaciones. El cupo aún permite excedentes |
+| UI-005 | `CatalogPane` → Editar | Parcial. Relectura, error, reintento y protección de cambios | La confirmación se muestra dentro del editor. Falta regreso automático con resaltado |
+| UI-006 | `CatalogPane` → Visibilidad | Parcial. Ocultar o deshabilitar conserva la historia | Diálogo y eliminación sin uso propuestos por diseño, sin equivalencia confirmada |
+| UI-007 | `SetupForm` y Configuración | Parcial. Identidad previa y publicación | Ficha completa del centro, dominio y contacto |
+| UI-008 | Configuración → Representante | Pendiente | Ficha y validación de facultades |
+| UI-009 | `CenterTeam` y `TeamMember` | Parcial. Equipo existente y elegibilidad por servicio | Directorio B1 completo, especialidades y estados de invitación |
+| UI-010 | `/servicios/[slug]` | Parcial. Marca del centro y acceso compartible | Dominio, contacto, horario y perfil completo |
+| UI-011 | `DirectoryView` → Servicios | Parcial. Descripción ampliable, duración, precio y modalidades | Secuencia completa de reserva y panel institucional |
+| UI-012 | `DirectoryView` → Profesionales | Parcial. Precio efectivo, selección única, regreso | Ficha profesional y salto a disponibilidad |
+| UI-013 | Paso Fecha y hora | Pendiente en B2 | Sin exposición de huecos ni continuación pública P04–P07 |
+| UI-014 | `/servicios/[slug]` móvil | Parcial. Vistas de Chromium a 390 y 320 px | Comparación visual por paso y dispositivo físico |
+| UI-015 | `SubmitForm`, editor y portal | Parcial. Vacío, error, guardado, reintento y ausencia | Sesión vencida, desconexión y estados globales B1 |
+| UI-016 | `Workspace` → Módulos | Pendiente de cotejo | Marcadores de lotes posteriores y su navegación lateral |
+| UI-017 | `Workspace.navigate` y `CatalogPane` | Parcial. Confirmación nativa para permanecer o descartar. Espera durante envío y relectura | Diálogo B1 de tres acciones con «Guardar y continuar» y cotejo de foco |
 
 ## Recorrido de cinco minutos
 
@@ -53,7 +89,7 @@ La API de gestión conserva la sesión, MFA y `agenda:configure`. Administració
 - [Pruebas del catálogo](../scripts/verify-catalog.mjs) y [ensayo de dos centros](../scripts/verify-center-trial.mjs). El servidor rechaza rol insuficiente, datos de otro centro, importe no entero, profesional inelegible y sesión revocada. La prueba de pérdida de respuesta usa una escritura real y corta la respuesta en Chromium. El resto del recorrido de publicación usa la API real. Se ensayan la agenda, conflictos de otro centro, aplicación parcial, comprobantes, revocación y el trabajador con rol restringido.
 - En una base local desechable se ejecutaron `pnpm check`, `pnpm demo:verify`, los tres recorridos de bloques, portal móvil y jornada en un clon de ensayo aislado con PostgreSQL. La prueba económica depende de que el alta original conserve el nombre del servicio. Se verificaron la activación desde el buzón local y la simulación del enlace de video. Los servicios externos siguen sin acreditación.
 
-Para reproducir las siete capturas sintéticas use la aplicación compilada y esta orden. El CI las incluye en el artefacto de centros junto con el informe de actualización. Abra los artefactos del SHA auditado en la ejecución indicada en la PR.
+Para reproducir las diez capturas sintéticas del catálogo use la aplicación compilada y esta orden. El CI las incluye en el artefacto de centros junto con el informe de actualización. Abra los artefactos del SHA auditado en la ejecución indicada en la PR.
 
 ```sh
 FBE_CENTER_EVIDENCE_DIR="$PWD/.local/catalogo-capturas" node scripts/devops/verify-foundation-upgrade.mjs --trial
