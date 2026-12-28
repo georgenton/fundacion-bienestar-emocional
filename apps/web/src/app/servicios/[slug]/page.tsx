@@ -62,7 +62,13 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
     </header>
     <section className="catalog-content" aria-label="Catálogo público">
       <p className="journey-kicker">Centro de ensayo · Datos ficticios</p>
-      <h1 tabIndex={-1} id="catalog-title">{selected ? "Elija un profesional" : "Servicios"}</h1>
+      {!!services.length && <ol className="catalog-steps" aria-label="Pasos de la consulta">
+        <li aria-current={!selected ? "step" : undefined}>Servicio</li>
+        <li aria-current={selected ? "step" : undefined}>Profesionales</li>
+      </ol>}
+      <h1 tabIndex={-1} id="catalog-title">{!selected ? "Servicios" :
+        selected.professionals.length === 1 ? "Profesional disponible" : "Elija un profesional"}</h1>
+      {!selected && services.length > 0 && <p>Elija el tipo de consulta que necesita.</p>}
       {selected ? <>
         <button className="secondary" onClick={() => {
           setSelected(undefined);
@@ -71,6 +77,9 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
         <article>
           <h2>{selected.name}</h2>
           <p>{selected.durationMinutes} minutos · {selected.modalities.map(value => modalities[value]).join(" / ")}</p>
+          {personIndex !== undefined && <p className="effective-price">
+            Precio por sesión <strong>{tariffLabel(selected.professionals[personIndex]!.amountMinor)}</strong>
+          </p>}
           <fieldset className="catalog-options">
             <legend>Profesionales y precios por sesión</legend>
             {selected.professionals.map((person, index) =>
@@ -88,11 +97,14 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
         {services.map((service, index) => <article key={index}>
           <h2>{service.name}</h2>
           <p>{service.durationMinutes} minutos · {service.modalities.map(value => modalities[value]).join(" / ")}</p>
-          <details><summary>Descripción del servicio</summary><p>{service.publicDescription}</p></details>
+          {service.publicDescription.length > 112 ? <details className="offer-intro">
+            <summary><span>{service.publicDescription}</span>Leer más</summary>
+            <p>{service.publicDescription}</p>
+          </details> : <p>{service.publicDescription}</p>}
           <div className="catalog-price">
             <span>Precio base <strong>{tariffLabel(service.amountMinor)}</strong></span>
             <button id={`option-${index}`} onClick={() => {
-              setPersonIndex(undefined);
+              setPersonIndex(service.professionals.length === 1 ? 0 : undefined);
               setSelected(service);
               requestAnimationFrame(() => document.getElementById("catalog-title")?.focus());
             }}>Ver profesionales y precios</button>

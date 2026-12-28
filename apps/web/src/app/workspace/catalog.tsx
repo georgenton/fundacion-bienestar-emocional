@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog } from "../../lib/operations";
+import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog, type Service } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
 
 const priceField = { type: "text", inputMode: "decimal", pattern: "[0-9]{1,7}([.,][0-9]{1,2})?", placeholder: "0,00" } as const;
@@ -20,46 +20,189 @@ type AbsenceConflicts = Absence & {
   conflicts: { id: string; startsAt: string; endsAt: string; status: string; careCase: { referenceCode: string } }[];
 };
 
+function ServiceDirectory({ catalog, selected, select }: {
+  catalog: Catalog; selected: string; select: (id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState(10);
+  const [page, setPage] = useState(1);
+  const normalize = (value: string) => value.toLocaleLowerCase("es").normalize("NFD").replace(/\p{M}/gu, "");
+  const filter = normalize(query.trim());
+  const results = catalog.services.filter(item => normalize(item.name).includes(filter));
+  const pages = Math.max(1, Math.ceil(results.length / rows));
+  const current = Math.min(page, pages);
+  const active = new Set(catalog.professionals.map(person => person.id));
+  const offset = (current - 1) * rows;
+
+  return <div className="offer-list">
+    <div className="section-heading">
+      <h2>Servicios</h2>
+      <button type="button" onClick={() => select("")}>+ Nuevo servicio</button>
+    </div>
+    <p>Administre los precios, la duración y los profesionales de cada servicio.</p>
+    <label>Buscar servicio<input type="search" id="search-service" value={query} placeholder="Buscar" onChange={event => {
+      setQuery(event.target.value);
+      setPage(1);
+    }} /></label>
+    {!results.length ? <p role="status">{catalog.services.length ? <>
+      Sin resultados. <button type="button" className="secondary" onClick={() => setQuery("")}>Limpiar búsqueda</button>
+    </> : "Aún no hay servicios. Cree el primero con Nuevo servicio."}</p> :
+    <table>
+      <caption className="muted">{results.length} {results.length === 1 ? "resultado" : "resultados"}</caption>
+      <thead><tr><th>Nombre</th><th>Precio</th><th>Duración</th><th>Acciones</th></tr></thead>
+      <tbody>{results.slice(offset, offset + rows).map(item => {
+        const staffed = item.professionals.some(link => link.enabled && active.has(link.professionalId));
+        return <tr key={item.id} aria-current={selected === item.id ? "true" : undefined}>
+          <th scope="row">{item.name}
+            <small>{!item.enabled ? "Deshabilitado" : !item.published ? "Oculto" : item.currentPrice == null ? "Precio pendiente" :
+              !staffed ? "Sin profesionales" : !catalog.published ? "Centro sin publicar" : "Visible"}</small>
+          </th>
+          <td>{item.currentPrice == null ? "Pendiente" : tariffLabel(item.currentPrice)}</td>
+          <td>{item.durationMinutes === 60 ? "1 hora" : `${item.durationMinutes} min`}</td>
+          <td><button className="secondary" type="button" aria-label={`Editar ${item.name}`} onClick={() => select(item.id)}>Editar</button></td>
+        </tr>;
+      })}</tbody>
+    </table>}
+    <div className="offer-pages">
+      <label>Filas por página<select value={rows} onChange={event => {
+        setRows(Number(event.target.value));
+        setPage(1);
+      }}>{[10, 20, 50].map(value => <option key={value}>{value}</option>)}</select></label>
+      <button type="button" aria-label="Página anterior" disabled={current === 1} onClick={() => setPage(current - 1)}>‹</button>
+      <span>{current} de {pages}</span>
+      <button type="button" aria-label="Página siguiente" disabled={current === pages} onClick={() => setPage(current + 1)}>›</button>
+    </div>
+  </div>;
+}
+
+function ServiceDescription({ initial }: { initial: string }) {
+  const [description, setDescription] = useState(initial);
+  return <label className="offer-name">Descripción pública
+    <textarea name="description" rows={3} maxLength={500} value={description} onChange={event => setDescription(event.target.value)} />
+    <small>Qué incluye la sesión y qué esperar. {description.length} / 500</small>
+  </label>;
+}
+
+function Duration({ initial, changed }: { initial: number; changed: () => void }) {
+  const [duration, setDuration] = useState(initial);
+  return <fieldset className="offer-name duration-options">
+    <legend>Duración</legend>
+    <div>{[30, 45, 50, 60, 90, 120].map(value =>
+      <button key={value} type="button" className="secondary" aria-pressed={duration === value}
+        onClick={() => { setDuration(value); changed(); }}>{value === 60 ? "1 h" : value === 120 ? "2 h" : value + " min"}</button>)}</div>
+    <label>Duración en minutos<input type="number" name="duration" min={5} max={240}
+      value={duration || ""} onChange={event => setDuration(Number(event.target.value))} required /></label>
+  </fieldset>;
+}
+
+function TeamMember({ person, administrator, base, link }: {
+  person: Catalog["professionals"][number]; administrator: boolean; base: string; link: Service["professionals"][number] | undefined;
+}) {
+  const [checked, setChecked] = useState(link?.enabled ?? false);
+  const [custom, setCustom] = useState(link?.priceMinor != null);
+  const name = person.person.displayName;
+  return <div>
+    <label><input type="checkbox" name="team" value={person.id} checked={checked}
+      onChange={event => setChecked(event.target.checked)} /> {name}</label>
+    {administrator && <div className="individual-price">
+      <label><input type="checkbox" disabled={!checked} aria-label={`Precio diferente para ${name}`}
+        checked={custom} onChange={event => setCustom(event.target.checked)} /> Precio diferente</label>
+      {checked && custom ? <label>Precio individual (USD)<input {...priceField} name={`price-${person.id}`}
+        aria-label={`Precio de ${name} en USD`} defaultValue={dollars(link?.priceMinor)} required /></label>
+        : checked && <small>Cobra el precio del servicio {base && `(USD ${base.replace(".", ",")})`}</small>}
+    </div>}
+  </div>;
+}
+
+const periods: Record<string, string> = { DAY: "día", WEEK: "semana", MONTH: "mes" };
+function PatientQuota({ service, changed }: { service: Service | undefined; changed: () => void }) {
+  const [period, setPeriod] = useState<string>(service?.quotaPeriod ?? "");
+  const [count, setCount] = useState(service?.quotaCount ?? 1);
+  return <fieldset className="offer-name quota">
+    <legend>Límite de citas por paciente · opcional</legend>
+    <p>Solo configuración de ensayo. La agenda aún permite superar este límite.</p>
+    <div className="checks">
+      {Object.entries({ "": "", ...periods }).map(([code, name]) =>
+        <label key={code}><input type="radio" name="period" value={code} checked={period === code}
+          onChange={() => setPeriod(code)} /> {name ? "Por " + name : "Sin límite"}</label>)}
+    </div>
+    {period && <>
+      <div className="quota-controls">
+        <button type="button" className="secondary" aria-label="Reducir cantidad" disabled={count <= 1}
+          onClick={() => { setCount(count - 1); changed(); }}>−</button>
+        <input type="number" name="quantity" aria-label="Cantidad de citas" min={1} max={20} required
+          value={count || ""} onChange={event => setCount(Number(event.target.value))} />
+        <button type="button" className="secondary" aria-label="Aumentar cantidad" disabled={count >= 20}
+          onClick={() => { setCount(count + 1); changed(); }}>+</button>
+      </div>
+      <small>{count} {count === 1 ? "cita" : "citas"} como máximo por {periods[period]}</small>
+    </>}
+  </fieldset>;
+}
+
 export function CatalogPane({ request, catalog, reload, slug, administrator }: {
   slug: string; administrator: boolean; request: Requester; catalog: Catalog; reload: () => Promise<void> }) {
   const creationKey = useRef("");
-  const [query, setQuery] = useState("");
   const [saved, setSaved] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [professionalId, setProfessionalId] = useState("");
   const [conflicts, setConflicts] = useState<AbsenceConflicts>();
   const [error, setError] = useState("");
   const service = catalog.services.find(item => item.id === serviceId);
-  const matches = catalog.services.filter(item => item.name.toLocaleLowerCase("es").includes(query.trim().toLocaleLowerCase("es")));
+  const [base, setBase] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [formRevision, setFormRevision] = useState(0);
+  function markDirty() {
+    setDirty(true);
+    setSaved("");
+  }
+
+  function openEditor(id: string) {
+    if (dirty && !window.confirm("Tiene cambios sin guardar. ¿Desea descartarlos?")) return;
+    setBase(dollars(catalog.services.find(item => item.id === id)?.currentPrice));
+    setServiceId(id);
+    setEditing(true);
+    requestAnimationFrame(() => document.getElementById("offer-heading")?.focus());
+    setDirty(false);
+    setSaved("");
+    creationKey.current = "";
+    setFormRevision(value => value + 1);
+  }
   const professional = catalog.professionals.find(item => item.id === professionalId);
 
   return (
-    <div className="workspace-columns">
+    <div className="workspace-columns service-settings" data-editing={editing}>
       <section className="panel">
-        <h2>Servicios y tarifas</h2>
-        {administrator && <SubmitForm label={catalog.published ? "Retirar catálogo" : "Publicar catálogo"} submit={async () => {
-          const published = !catalog.published;
-          await request("agenda/catalog/publication", { published });
-          await reload();
-          return published ? "Catálogo publicado." : "Catálogo retirado.";
-        }}>
-          <p>La publicación muestra el nombre del centro, los servicios visibles y los nombres y precios de sus profesionales habilitados.</p>
-        </SubmitForm>}
-        {catalog.published && <p><a href={`/servicios/${slug}`} target="_blank" rel="noreferrer">Ver catálogo público</a></p>}
-        <label>Buscar servicio<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
-        <p role="status">{matches.length ? `${matches.length} servicios` : "Sin servicios para mostrar."}</p>
-        <label>Servicio para editar<select value={serviceId} onChange={event => {
-          setServiceId(event.target.value);
-          setSaved("");
-          creationKey.current = "";
-        }}>
-          <option value="">Crear un servicio nuevo</option>
-          {catalog.services.filter(item => matches.includes(item) || item === service).map(item =>
-            <option key={item.id} value={item.id}>{item.name} · {item.published ? "Visible" : "Interno"}</option>)}
-        </select></label>
-        {saved && <p role="status" className="status">{saved}</p>}
-        {service && !administrator && (service.published || service.professionals.some(link => link.priceMinor !== null)) ? <p role="alert">Administración gestiona los servicios públicos y los precios individuales.</p> :
-        <SubmitForm key={JSON.stringify([serviceId, service?.currentPrice, service?.professionals])} label="Guardar servicio" className="action-form" submit={async (data) => {
+        <div hidden={editing}>
+          <ServiceDirectory catalog={catalog} select={openEditor} selected={serviceId} />
+          <h3>Catálogo del centro</h3>
+          {administrator && <SubmitForm label={catalog.published ? "Retirar catálogo" : "Publicar catálogo"} submit={async () => {
+            const published = !catalog.published;
+            await request("agenda/catalog/publication", { published });
+            await reload();
+            return published ? "Catálogo publicado." : "Catálogo retirado.";
+          }}>
+            <p>La publicación muestra el nombre del centro, los servicios visibles y los nombres y precios de sus profesionales habilitados.</p>
+          </SubmitForm>}
+          {catalog.published && <p><a href={`/servicios/${slug}`} target="_blank" rel="noreferrer">Ver catálogo público</a></p>}
+
+        </div>
+        {editing && <div className="service-editor" onChange={markDirty}>
+          <button type="button" className="secondary" onClick={() => {
+            if (dirty && !window.confirm("¿Descartar los cambios de este servicio?")) return;
+            setEditing(false);
+            requestAnimationFrame(() => document.getElementById("search-service")?.focus());
+            setDirty(false);
+            setSaved("");
+            creationKey.current = "";
+          }}>← Regresar</button>
+          <p className="eyebrow">Servicios › {service ? "Editar" : "Nuevo servicio"}</p>
+          <h3 id="offer-heading" tabIndex={-1}>{service?.name ?? "Nuevo servicio"}</h3>
+          {saved && <p role="status" className="status">{saved}</p>}
+          {dirty && <p role="status">Cambios sin guardar</p>}
+        {service && !administrator && (service.published || service.quotaPeriod || service.professionals.some(link => link.priceMinor !== null)) ? <p role="alert">Administración gestiona servicios públicos, límites y precios individuales.</p> :
+        <SubmitForm key={formRevision} label="Guardar servicio" className="action-form service-definition" submit={async (data) => {
           setSaved("");
           if (!service) creationKey.current ||= crypto.randomUUID();
           const team = data.getAll("team").map(id => ({
@@ -70,18 +213,23 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
             enabled: data.has("enabled"), modalities: data.getAll("modalities"),
             durationMinutes: Number(data.get("duration")), marginMinutes: Number(data.get("margin")),
             offer: { published: data.has("publish"), description: field(data, "description"),
-              team, amountMinor: cents(field(data, "base")) },
+              team, amountMinor: cents(field(data, "base")),
+              quota: field(data, "period") ? { period: field(data, "period"), count: Number(data.get("quantity")) } : null },
           });
           await reload();
-          setQuery("");
+          setDirty(false);
+          setFormRevision(value => value + 1);
           setServiceId(result.id);
           creationKey.current = "";
           setSaved("Servicio guardado.");
         }}>
+          <h4 className="offer-name">Detalle del servicio</h4>
           <label className="offer-name">Nombre del servicio<input name="name" defaultValue={service?.name ?? ""} minLength={3} maxLength={100} required /></label>
-          <label>Descripción pública<textarea name="description" rows={3} maxLength={1200} defaultValue={service?.publicDescription} /></label>
-          <label>Precio por sesión (USD)<input {...priceField} name="base" defaultValue={dollars(service?.currentPrice)} required={service?.currentPrice != null} /></label>
-          <label>Duración en minutos<input type="number" name="duration" min={5} max={240} defaultValue={service?.durationMinutes ?? 50} required /></label>
+          <ServiceDescription initial={service?.publicDescription ?? ""} />
+          <label>Precio por sesión (USD)<input {...priceField} name="base"
+            defaultValue={dollars(service?.currentPrice)} required={administrator || service?.currentPrice != null}
+            onChange={event => setBase(event.target.value)} /></label>
+          <Duration changed={markDirty} initial={service?.durationMinutes ?? 60} />
           <label>Margen posterior en minutos<input type="number" name="margin" min={0} max={120} defaultValue={service?.marginMinutes ?? 10} required /></label>
           <div className="checks">
             <label><input type="checkbox" name="enabled" defaultChecked={service?.enabled ?? true} /> Servicio habilitado</label>
@@ -89,22 +237,21 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
             <label><input type="checkbox" name="modalities" value="ONLINE" defaultChecked={service?.modalities.includes("ONLINE") ?? false} /> En línea</label>
           </div>
           <fieldset className="offer-team">
-            <legend>Profesionales habilitados</legend>
-            {administrator && <p className="muted">Deje el precio vacío para usar el del servicio. Las citas previas conservan su importe.</p>}
+            <legend>Quién lo ofrece</legend>
+            <p className="muted">Marque a quienes ofrecen este servicio. Las citas anteriores conservan su importe.</p>
             {!catalog.professionals.length && <p>El centro aún no tiene profesionales activos.</p>}
-            {catalog.professionals.map(person => {
-              const link = service?.professionals.find(item => item.professionalId === person.id);
-              return <div key={person.id}>
-                <label><input type="checkbox" name="team" value={person.id} defaultChecked={link?.enabled} /> {person.person.displayName}</label>
-                {administrator && <label>Precio individual (USD)<input {...priceField} name={`price-${person.id}`}
-                  aria-label={`Precio de ${person.person.displayName} en USD`} defaultValue={dollars(link?.priceMinor)} /></label>}
-              </div>;
-            })}
+            {catalog.professionals.map(person => <TeamMember key={person.id} person={person} administrator={administrator}
+              base={base} link={service?.professionals.find(link => link.professionalId === person.id)} />)}
           </fieldset>
-          {administrator && <label className="offer-visible"><input type="checkbox" name="publish" defaultChecked={service?.published} /> Visible en el catálogo público</label>}
+          {administrator && <>
+            <label className="offer-visible"><input type="checkbox" name="publish" defaultChecked={service?.published} /> Visible en el catálogo público</label>
+            <p className="muted offer-name">Al ocultarlo, puede seguir ofreciendo el servicio en la agenda interna.</p>
+            <PatientQuota changed={markDirty} service={service} />
+          </>}
         </SubmitForm>}
+        </div>}
 
-        <details className="action-details">
+        <details key={serviceId + "-team"} className="action-details">
           <summary>Habilitación por profesional</summary>
           <SubmitForm label="Guardar habilitación" submit={async data => {
             await request("agenda/catalog/eligibility", {
@@ -121,7 +268,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
           {service ? <p className="muted">{service.professionals.filter(item => item.enabled).length} profesionales habilitados en {service.name}.</p> : null}
         </details>
 
-        <details className="action-details">
+        <details key={serviceId + "-tariff"} className="action-details">
           <summary>Crear versión de tarifa</summary>
           <SubmitForm label="Agregar tarifa" submit={async (data, form) => {
             const startsAt = field(data, "startsAt");

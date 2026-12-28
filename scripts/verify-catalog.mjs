@@ -33,6 +33,9 @@ export async function verifyPublicPricing({ a, b, shared, admin, accounting, cli
     await call(admin, site, services, { ...input, offer: { ...input.offer, amountMinor } }, 400);
   }
   await call(admin, site, services, { ...input, durationMinutes: 0 }, 400);
+  for (const quota of [{ period: "DAY", count: 0 }, { period: "YEAR", count: 1 }, { period: "MONTH", count: 21 }]) {
+    await call(admin, site, services, { ...input, offer: { ...input.offer, quota } }, 400);
+  }
   await call(admin, site, services, { ...input, offer: { ...input.offer, team: [] } }, 400);
   // Force a failure after updating the parent and inserting a tariff. Both must roll back.
   const wrongTeam = [{ professionalId: exclusive.accountId, priceMinor: null }];
@@ -82,21 +85,39 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(8500);
   const publicUrl = web + "/servicios/fundacion";
+  await page.goto(web + "/servicios/horizonte-ensayo");
+  await button(page, "Ver profesionales y precios").click();
+  assert(await page.getByRole("radio").isChecked());
+  assert.equal((await page.locator(".effective-price strong").innerText()), await page.locator(".catalog-options strong").innerText());
   await page.goto(publicUrl);
   await page.locator("main").getByRole("alert").waitFor();
   await admin.goto(web + "/?centro=fundacion");
   await button(admin, "Configuración").click();
-  await admin.getByRole("heading", { name: "Servicios y tarifas" }).waitFor();
+  await admin.getByRole("heading", { name: "Servicios", exact: true }).waitFor();
   await button(admin, "Publicar catálogo").click();
   await button(admin, "Retirar catálogo").waitFor();
   await button(page, "Reintentar").click();
   await page.getByText("Por ahora no hay servicios publicados.").waitFor();
 
   const name = "Consulta individual de ensayo";
+  await admin.getByLabel("Buscar servicio").fill("sin-coincidencias-en-el-ensayo");
+  await admin.getByRole("button", { name: "Limpiar búsqueda" }).click();
+  await admin.getByRole("table").waitFor();
+  if (evidence) {
+    await admin.screenshot({ path: resolve(evidence, "catalogo-listado.png"), fullPage: true,
+      mask: [admin.locator(".session"), admin.locator(".center-selector")] });
+  }
+  await button(admin, "+ Nuevo servicio").click();
   await admin.getByLabel("Nombre del servicio").fill(name);
+  await admin.getByLabel("Descripción pública").fill("Prueba");
+  admin.once("dialog", dialog => dialog.dismiss());
+  await button(admin, "← Regresar").click();
+  assert.equal(await admin.getByLabel("Nombre del servicio").inputValue(), name);
   await admin.getByLabel("Descripción pública").fill("Sesión individual en consultorio. Ejemplo ficticio.");
   await admin.getByLabel("Precio por sesión (USD)").fill("32,50");
-  await admin.getByLabel("Duración en minutos").fill("60");
+  await button(admin, "1 h").click();
+  await admin.getByLabel("Por semana", { exact: true }).check();
+  await button(admin, "Aumentar cantidad").click();
   await admin.getByLabel("Visible en el catálogo público").check();
   const save = button(admin, "Guardar servicio");
   await save.click();
@@ -104,8 +125,14 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   const team = admin.locator('input[name="team"][value="' + shared.accountId + '"]');
   await team.check();
   const price = admin.locator('input[name="price-' + shared.accountId + '"]');
+  const member = team.locator("..").locator("..");
+  await member.getByRole("checkbox", { name: /Precio diferente/ }).check();
   await price.fill("26.25");
-  const second = admin.locator('input[name="team"]').filter({ visible: true }).and(admin.locator(':not([value="' + shared.accountId + '"])')).first();
+  await team.uncheck();
+  assert.equal(await price.count(), 0);
+  await team.check();
+  await price.fill("26.25");
+  const second = admin.locator('input[name="team"]:not([value="' + shared.accountId + '"])').first();
   await second.check();
 
   // Drop the first successful response. The retry must not duplicate the service.
@@ -124,18 +151,25 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   assert.equal(persisted.length, 1);
   const [service] = persisted;
   assert.equal(service.currentPrice, 3250);
+  assert.equal(service.quotaPeriod, "WEEK");
+  assert.equal(service.quotaCount, 2);
   assert.equal(service.tariffs.length, 1);
   await admin.goto(web + "/?centro=fundacion");
   await button(admin, "Casos").waitFor();
   await button(admin, "Configuración").click();
   await admin.getByLabel("Buscar servicio").fill("individual");
-  await admin.getByLabel("Servicio para editar").selectOption(service.id);
+  await admin.getByRole("cell", { name: "1 hora", exact: true }).waitFor();
+  await admin.getByRole("table").getByText("Visible", { exact: true }).waitFor();
+  await button(admin, "Editar " + name).click();
+  assert(await admin.getByLabel("Por semana", { exact: true }).isChecked());
+  assert.equal(await admin.getByLabel("Cantidad de citas").inputValue(), "2");
   assert.equal(await price.inputValue(), "26.25");
-  await admin.getByLabel("Descripción pública").fill("Atención individual ficticia. Texto actualizado.");
+  const description = "Atención individual ficticia. Durante la sesión se revisan objetivos y se definen actividades para la próxima consulta. Texto actualizado.";
+  await admin.getByLabel("Descripción pública").fill(description);
   await save.focus();
   await admin.keyboard.press("Enter");
   await admin.getByText("Servicio guardado.", { exact: true }).waitFor();
-  assert.equal((await read()).services[0].publicDescription, "Atención individual ficticia. Texto actualizado.");
+  assert.equal((await read()).services[0].publicDescription, description);
   const [visible] = (await read()).services;
   assert.deepEqual(visible.professionals.map(person => person.amountMinor).sort(), [2625, 3250]);
   assert.equal(visible.durationMinutes, 60);
@@ -153,10 +187,10 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await capture(admin, "catalogo-editor-movil", 390);
   await admin.setViewportSize({ width: 1440, height: 900 });
   await page.reload();
-  await page.getByText(name).waitFor();
+  await page.getByRole("heading", { name }).waitFor();
   await page.locator("summary").focus();
   await page.keyboard.press("Enter");
-  await page.getByText(/Texto actualizado/).waitFor();
+  await page.locator("details").getByText(/Texto actualizado/).last().waitFor();
   assert(await page.locator(".catalog-identity img").evaluate(image => image.naturalWidth > 0));
   assert(await page.evaluate(() => Array.from(document.fonts).some(face => face.status === "loaded" && face.family.includes("Atkinson"))));
   await capture(page, "catalogo-servicios", 1440);
@@ -167,13 +201,14 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await button(page, "Ver profesionales y precios").focus();
   await page.keyboard.press("Enter");
   await page.getByText(/26[.,]25/).waitFor();
-  const choice = page.getByRole("radio").first();
+  const choice = page.getByRole("radio").filter({ visible: true }).first();
   await choice.focus();
   await page.keyboard.press("Space");
   assert(await choice.isChecked());
+  assert.equal(await page.locator(".effective-price strong").innerText(), await choice.locator("..").locator("strong").innerText());
   await capture(page, "catalogo-precios", 390);
   await button(page, "Volver a servicios").click();
-  await page.getByText(name).waitFor();
+  await page.getByRole("heading", { name }).waitFor();
   await admin.getByLabel("Visible en el catálogo público").uncheck();
   const hidden = admin.waitForResponse(r => r.url() === url && r.request().method() === "POST");
   await save.click();

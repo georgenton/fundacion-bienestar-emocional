@@ -9,18 +9,25 @@ const capability = capabilities.agendaConfigure;
 
 function parseOffer(value: unknown) {
   const input = object(value);
+  const keys = ["description", "amountMinor", "published", "team", "quota"];
+  if (Object.keys(input).some(key => !keys.includes(key))) invalid();
   const published = flag(input.published);
-  const description = text(input.description, published ? 1 : 0, 1200);
+  const description = text(input.description, published ? 1 : 0, 500);
+  const quota = input.quota == null ? null : object(input.quota);
+  if (quota && Object.keys(quota).some(key => !["period", "count"].includes(key))) invalid();
+  const quotaPeriod = quota && choice(quota.period, ["DAY", "WEEK", "MONTH"]);
+  const quotaCount = quota && integer(quota.count, 1, 20);
   const amountMinor = input.amountMinor === null ? null : integer(input.amountMinor, 0, 100_000_000);
   if (!Array.isArray(input.team) || input.team.length > 100) invalid();
   const team = input.team.map(entry => {
     const member = object(entry);
+    if (Object.keys(member).some(key => key !== "professionalId" && key !== "priceMinor")) invalid();
     const priceMinor = member.priceMinor === null ? null : integer(member.priceMinor, 0, 100_000_000);
     return { professionalId: uuid(member.professionalId), priceMinor };
   });
   if (new Set(team.map(member => member.professionalId)).size !== team.length) invalid();
-  if (published && (!team.length || amountMinor === null)) invalid("PUBLICATION_INVALID");
-  return { published, description, amountMinor, team };
+  if (published && (!team.length || !amountMinor || team.some(member => member.priceMinor === 0))) invalid("PUBLICATION_INVALID");
+  return { published, description, amountMinor, team, quotaPeriod, quotaCount };
 }
 
 @Injectable()
@@ -98,9 +105,11 @@ export class CatalogService {
       })) throw new ConflictException({ code: "SERVICE_ALREADY_SAVED" });
 
       if (offer) {
-        if (offer.published || offer.team.some(item => item.priceMinor !== null)) {
+        if (offer.published || offer.quotaPeriod || offer.team.some(item => item.priceMinor !== null)) {
           await this.requireAdministrator(db, actor, now);
         }
+        data.quotaPeriod = offer.quotaPeriod;
+        data.quotaCount = offer.quotaCount;
         data.publicDescription = offer.description;
         data.published = offer.published;
       }
@@ -252,12 +261,12 @@ export class CatalogService {
   private async requireService(db: Prisma.TransactionClient, id: string, actor: ActorContext, now: Date) {
     const service = await db.serviceDefinition.findUnique({
       where: { id, centerId: actor.centerId },
-      select: { published: true, professionals: {
+      select: { published: true, quotaPeriod: true, professionals: {
         where: { priceMinor: { not: null } }, select: { enabled: true }, take: 1,
       } },
     });
     if (!service) throw new NotFoundException({ code: "SERVICE_NOT_AVAILABLE" });
-    if (service.published || service.professionals.length) await this.requireAdministrator(db, actor, now);
+    if (service.published || service.quotaPeriod || service.professionals.length) await this.requireAdministrator(db, actor, now);
   }
 
   private conflicts(

@@ -154,6 +154,7 @@ export type CaseSummary = {
 export type Tariff = { id: string; startsAt: string; amountMinor: number; currency: string };
 export type Service = {
   id: string; name: string; enabled: boolean; modalities: Modality[]; durationMinutes: number;
+  quotaPeriod: "DAY" | "WEEK" | "MONTH" | null; quotaCount: number | null;
   marginMinutes: number; tariffs: Tariff[]; published: boolean; publicDescription: string; currentPrice: number | null;
   professionals: { professionalId: string; enabled: boolean; priceMinor: number | null }[];
 };

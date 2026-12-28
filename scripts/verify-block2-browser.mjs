@@ -64,9 +64,10 @@ try {
   await button(page, "Configuración").waitFor();
   stage = "configurar servicio, habilitación, horario y tarifa";
   await button(page, "Configuración").click();
+  await button(page, "+ Nuevo servicio").click();
   await page.getByLabel("Nombre del servicio").fill(service);
   const createdService = await submit(page, button(page, "Guardar servicio"), "agenda/catalog/services");
-  await page.getByLabel("Servicio para editar").selectOption(createdService.id);
+  await page.getByText("Servicio guardado.", { exact: true }).waitFor();
   await expand(page, "Habilitación por profesional");
   const eligibility = page.locator("details").filter({ has: button(page, "Guardar habilitación") });
   await eligibility.locator("select[name=serviceId]").selectOption(createdService.id);

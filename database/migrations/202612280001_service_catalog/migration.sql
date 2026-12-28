@@ -18,8 +18,15 @@ END $$;
 
 ALTER TABLE "ServiceDefinition"
   ADD COLUMN published boolean NOT NULL DEFAULT false,
-  ADD COLUMN "publicDescription" text NOT NULL DEFAULT '' CHECK (length("publicDescription") <= 1200),
+  ADD COLUMN "publicDescription" text NOT NULL DEFAULT '' CHECK (length("publicDescription") <= 500),
   ADD COLUMN "creationKey" uuid,
+  ADD COLUMN "quotaPeriod" text,
+  ADD COLUMN "quotaCount" integer,
+  ADD CONSTRAINT "consistent_patient_quota" CHECK (
+    ("quotaPeriod" IS NULL AND "quotaCount" IS NULL) OR
+    ("quotaPeriod" IS NOT NULL AND "quotaPeriod" IN ('DAY','WEEK','MONTH')
+      AND "quotaCount" IS NOT NULL AND "quotaCount" BETWEEN 1 AND 20)
+  ),
   ADD CONSTRAINT "published_service" CHECK (NOT published OR (enabled AND length(trim("publicDescription")) > 0)),
   ADD CONSTRAINT "ServiceDefinition_centerId_creationKey_key" UNIQUE ("centerId", "creationKey");
 

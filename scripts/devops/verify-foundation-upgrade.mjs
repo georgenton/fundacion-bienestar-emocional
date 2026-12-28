@@ -89,7 +89,7 @@ function snapshot(database, compareCenters = false, normalizeSetup = false, exac
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
       FROM (SELECT %s AS row_data FROM public.%I t) rows;
     $check$, tablename, CASE
-        WHEN ${normalizeCatalog} AND tablename = 'ServiceDefinition' THEN 'to_jsonb(t) - ARRAY[''published'', ''publicDescription'', ''creationKey'']'
+        WHEN ${normalizeCatalog} AND tablename = 'ServiceDefinition' THEN 'to_jsonb(t) - ARRAY[''published'', ''publicDescription'', ''creationKey'', ''quotaPeriod'', ''quotaCount'']'
         WHEN ${normalizeCatalog} AND tablename = 'ServiceProfessional' THEN 'to_jsonb(t) - ''priceMinor'''
         WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
       ELSE '${base.replaceAll("'", "''")}' END, tablename)
@@ -470,7 +470,7 @@ try {
   assert.equal(catalog.at(-1).split(":")[0], "202612280001_service_catalog");
   assert.deepEqual(snapshot(upgradeDatabase, true, false, true, true), beforeCatalog);
   assert.equal(sql(upgradeDatabase, `SELECT count(*) FROM "ServiceDefinition"
-    WHERE published OR "publicDescription" <> '' OR "creationKey" IS NOT NULL`), "0");
+    WHERE published OR "publicDescription" <> '' OR "creationKey" IS NOT NULL OR "quotaPeriod" IS NOT NULL OR "quotaCount" IS NOT NULL`), "0");
   assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "ServiceProfessional" WHERE "priceMinor" IS NOT NULL'), "0");
   assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCatalog"'), "0");
   assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
