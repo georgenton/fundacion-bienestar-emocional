@@ -103,12 +103,15 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   assert.equal(await menu.locator("img").getAttribute("src"), "/fundacion/colibri.png");
   await button(admin, "Expandir menú").click();
   await button(admin, "Sección Clínica").click();
+  await servicesEntry.waitFor({ state: "hidden" });
   assert(await servicesEntry.isHidden());
   await button(admin, "Sección Clínica").click();
   await servicesEntry.focus();
   await admin.keyboard.press("Enter");
   await admin.evaluate(() => document.fonts.ready);
+  await menu.locator("img").evaluate(img => img.decode());
   assert(await menu.locator("img").evaluate(img => img.naturalWidth > 0));
+  await frame.evaluate(el => document.fonts.load("16px " + getComputedStyle(el).fontFamily).then(() => true));
   assert(await frame.evaluate(el => document.fonts.check("16px " + getComputedStyle(el).fontFamily)));
   for (const [theme, width] of [["Institucional", 1440], ["Concentración", 390], ["Energía", 320]]) {
     const option = button(admin, theme);
@@ -235,6 +238,7 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await page.locator("summary").focus();
   await page.keyboard.press("Enter");
   await page.locator("details").getByText(/Texto actualizado/).last().waitFor();
+  await page.locator(".catalog-identity img").evaluate(img => img.decode());
   assert(await page.locator(".catalog-identity img").evaluate(image => image.naturalWidth > 0));
   assert(await page.evaluate(() => Array.from(document.fonts).some(face => face.status === "loaded" && face.family.includes("Atkinson"))));
   await capture(page, "catalogo-servicios", 1440);
