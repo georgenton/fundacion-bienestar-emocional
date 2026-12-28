@@ -144,6 +144,7 @@ model Center {
   memberships CenterMembership[]
   people Person[]
   cases CareCase[]
+  catalog CenterCatalog?
   services ServiceDefinition[]
   consentTemplates ConsentTemplate[]
   practices Practice[]
@@ -468,7 +469,17 @@ enum CancellationParty {
   ADMINISTRATIVE
 }
 
+model CenterCatalog {
+  centerId String @id @db.Uuid
+  published Boolean @default(false)
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+}
+
 model ServiceDefinition {
+  published Boolean @default(false)
+  publicDescription String @default("")
+  creationKey String? @db.Uuid
+  @@unique([centerId, creationKey])
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -487,6 +498,7 @@ model ServiceDefinition {
 }
 
 model ServiceProfessional {
+  priceMinor Int?
   serviceId      String            @db.Uuid
   professionalId String            @db.Uuid
   enabled        Boolean           @default(true)

@@ -1,0 +1,104 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { apiBaseUrl } from "../../../lib/auth-client";
+import { modalities, tariffLabel, type Modality } from "../../../lib/operations";
+import { AppearanceChoices, centerMark, useAppearance } from "../../workspace/appearance";
+import "./catalog.css";
+
+type Offer = {
+  name: string; publicDescription: string; amountMinor: number; durationMinutes: number;
+  modalities: Modality[]; professionals: { name: string; amountMinor: number }[];
+};
+type Directory = { name: string; color: string | null; services: Offer[] };
+
+export default function CatalogPage() {
+  const { slug } = useParams<{ slug: string }>();
+  const [revision, setRevision] = useState(0);
+  const [response, setResponse] = useState<{ slug: string; directory?: Directory; error?: string }>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const result = await fetch(`${apiBaseUrl}/api/public/catalog/${encodeURIComponent(slug)}`,
+          { credentials: "omit", cache: "no-store", signal: controller.signal });
+        if (result.status === 404) {
+          setResponse({ slug, error: "Este catálogo no está disponible." });
+          return;
+        }
+        if (!result.ok) throw new Error();
+        const directory: Directory = await result.json();
+        if (!controller.signal.aborted) setResponse({ slug, directory });
+      } catch {
+        if (!controller.signal.aborted) setResponse({ slug, error: "No pudimos consultar los servicios del centro." });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [slug, revision]);
+
+  if (response?.slug !== slug) return <main role="status">Cargando servicios…</main>;
+  if (!response.directory) return <main className="catalog-failure">
+    <p role="alert">{response.error}</p>
+    <button onClick={() => { setResponse(undefined); setRevision(value => value + 1); }}>Reintentar</button>
+  </main>;
+  return <DirectoryView key={slug} slug={slug} directory={response.directory} />;
+}
+
+function DirectoryView({ directory, slug }: { directory: Directory; slug: string }) {
+  const appearance = useAppearance(`public-${slug}`);
+  const [selected, setSelected] = useState<Offer>();
+  const services = directory.services;
+  const [personIndex, setPersonIndex] = useState<number>();
+  return <main className="journey-shell public-catalog" data-theme={appearance.theme}>
+    <header>
+      <div className="catalog-identity">
+        {slug === "fundacion" ? <img src="/fundacion/logotipo.png" alt={directory.name} width={176} height={85} />
+          : <><b style={{ borderColor: directory.color ?? undefined }}>{centerMark(directory.name)}</b>{directory.name}</>}
+      </div>
+      <AppearanceChoices {...appearance} className="journey-themes" />
+    </header>
+    <section className="catalog-content" aria-label="Catálogo público">
+      <p className="journey-kicker">Centro de ensayo · Datos ficticios</p>
+      <h1 tabIndex={-1} id="catalog-title">{selected ? "Elija un profesional" : "Servicios"}</h1>
+      {selected ? <>
+        <button className="secondary" onClick={() => {
+          setSelected(undefined);
+          requestAnimationFrame(() => document.getElementById(`option-${services.indexOf(selected)}`)?.focus());
+        }}>Volver a servicios</button>
+        <article>
+          <h2>{selected.name}</h2>
+          <p>{selected.durationMinutes} minutos · {selected.modalities.map(value => modalities[value]).join(" / ")}</p>
+          <fieldset className="catalog-options">
+            <legend>Profesionales y precios por sesión</legend>
+            {selected.professionals.map((person, index) =>
+              <label key={index}>
+                <input type="radio" name="professional" checked={personIndex === index} onChange={() => setPersonIndex(index)} />
+                <span>{person.name}</span><strong>{tariffLabel(person.amountMinor)}</strong>
+              </label>)}
+          </fieldset>
+          {personIndex !== undefined && <p role="status">
+            Seleccionó a {selected.professionals[personIndex]?.name}. La reserva pública sigue pendiente en este ensayo.
+          </p>}
+        </article>
+      </> : <>
+        {!services.length && <p role="status">Por ahora no hay servicios publicados.</p>}
+        {services.map((service, index) => <article key={index}>
+          <h2>{service.name}</h2>
+          <p>{service.durationMinutes} minutos · {service.modalities.map(value => modalities[value]).join(" / ")}</p>
+          <details><summary>Descripción del servicio</summary><p>{service.publicDescription}</p></details>
+          <div className="catalog-price">
+            <span>Precio base <strong>{tariffLabel(service.amountMinor)}</strong></span>
+            <button id={`option-${index}`} onClick={() => {
+              setPersonIndex(undefined);
+              setSelected(service);
+              requestAnimationFrame(() => document.getElementById("catalog-title")?.focus());
+            }}>Ver profesionales y precios</button>
+          </div>
+        </article>)}
+      </>}
+    </section>
+  </main>;
+}

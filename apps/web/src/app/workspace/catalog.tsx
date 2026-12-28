@@ -1,8 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
+
+const priceField = { type: "text", inputMode: "decimal", pattern: "[0-9]{1,7}([.,][0-9]{1,2})?", placeholder: "0,00" } as const;
+const dollars = (value?: number | null) => value == null ? "" : (value / 100).toFixed(2);
+function cents(value: string) {
+  if (!value) return null;
+  const [units, fraction = ""] = value.split(/[.,]/);
+  return Number(units) * 100 + Number(fraction.padEnd(2, "0"));
+}
 
 const weekdays = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const hoursLabel = (minutes: number) =>
@@ -12,33 +20,67 @@ type AbsenceConflicts = Absence & {
   conflicts: { id: string; startsAt: string; endsAt: string; status: string; careCase: { referenceCode: string } }[];
 };
 
-export function CatalogPane({ request, catalog, reload }: { request: Requester; catalog: Catalog; reload: () => Promise<void> }) {
+export function CatalogPane({ request, catalog, reload, slug, administrator }: {
+  slug: string; administrator: boolean; request: Requester; catalog: Catalog; reload: () => Promise<void> }) {
+  const creationKey = useRef("");
+  const [query, setQuery] = useState("");
+  const [saved, setSaved] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [professionalId, setProfessionalId] = useState("");
   const [conflicts, setConflicts] = useState<AbsenceConflicts>();
   const [error, setError] = useState("");
   const service = catalog.services.find(item => item.id === serviceId);
+  const matches = catalog.services.filter(item => item.name.toLocaleLowerCase("es").includes(query.trim().toLocaleLowerCase("es")));
   const professional = catalog.professionals.find(item => item.id === professionalId);
 
   return (
     <div className="workspace-columns">
       <section className="panel">
         <h2>Servicios y tarifas</h2>
-        <label>Servicio para editar<select value={serviceId} onChange={event => setServiceId(event.target.value)}>
+        {administrator && <SubmitForm label={catalog.published ? "Retirar catálogo" : "Publicar catálogo"} submit={async () => {
+          const published = !catalog.published;
+          await request("agenda/catalog/publication", { published });
+          await reload();
+          return published ? "Catálogo publicado." : "Catálogo retirado.";
+        }}>
+          <p>La publicación muestra el nombre del centro, los servicios visibles y los nombres y precios de sus profesionales habilitados.</p>
+        </SubmitForm>}
+        {catalog.published && <p><a href={`/servicios/${slug}`} target="_blank" rel="noreferrer">Ver catálogo público</a></p>}
+        <label>Buscar servicio<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+        <p role="status">{matches.length ? `${matches.length} servicios` : "Sin servicios para mostrar."}</p>
+        <label>Servicio para editar<select value={serviceId} onChange={event => {
+          setServiceId(event.target.value);
+          setSaved("");
+          creationKey.current = "";
+        }}>
           <option value="">Crear un servicio nuevo</option>
-          {catalog.services.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {catalog.services.filter(item => matches.includes(item) || item === service).map(item =>
+            <option key={item.id} value={item.id}>{item.name} · {item.published ? "Visible" : "Interno"}</option>)}
         </select></label>
-        <SubmitForm key={serviceId} label="Guardar servicio" className="action-form" submit={async (data) => {
+        {saved && <p role="status" className="status">{saved}</p>}
+        {service && !administrator && (service.published || service.professionals.some(link => link.priceMinor !== null)) ? <p role="alert">Administración gestiona los servicios públicos y los precios individuales.</p> :
+        <SubmitForm key={JSON.stringify([serviceId, service?.currentPrice, service?.professionals])} label="Guardar servicio" className="action-form" submit={async (data) => {
+          setSaved("");
+          if (!service) creationKey.current ||= crypto.randomUUID();
+          const team = data.getAll("team").map(id => ({
+            professionalId: id, priceMinor: cents(field(data, `price-${id}`)),
+          }));
           const result = await request<{ id: string }>("agenda/catalog/services", {
-            ...(service ? { id: service.id } : {}), name: field(data, "name"),
+            ...(service ? { id: service.id } : { creationKey: creationKey.current }), name: field(data, "name"),
             enabled: data.has("enabled"), modalities: data.getAll("modalities"),
             durationMinutes: Number(data.get("duration")), marginMinutes: Number(data.get("margin")),
+            offer: { published: data.has("publish"), description: field(data, "description"),
+              team, amountMinor: cents(field(data, "base")) },
           });
           await reload();
+          setQuery("");
           setServiceId(result.id);
-          return "Servicio guardado.";
+          creationKey.current = "";
+          setSaved("Servicio guardado.");
         }}>
-          <label>Nombre del servicio<input name="name" defaultValue={service?.name ?? ""} minLength={3} maxLength={100} required /></label>
+          <label className="offer-name">Nombre del servicio<input name="name" defaultValue={service?.name ?? ""} minLength={3} maxLength={100} required /></label>
+          <label>Descripción pública<textarea name="description" rows={3} maxLength={1200} defaultValue={service?.publicDescription} /></label>
+          <label>Precio por sesión (USD)<input {...priceField} name="base" defaultValue={dollars(service?.currentPrice)} required={service?.currentPrice != null} /></label>
           <label>Duración en minutos<input type="number" name="duration" min={5} max={240} defaultValue={service?.durationMinutes ?? 50} required /></label>
           <label>Margen posterior en minutos<input type="number" name="margin" min={0} max={120} defaultValue={service?.marginMinutes ?? 10} required /></label>
           <div className="checks">
@@ -46,7 +88,21 @@ export function CatalogPane({ request, catalog, reload }: { request: Requester; 
             <label><input type="checkbox" name="modalities" value="IN_PERSON" defaultChecked={service?.modalities.includes("IN_PERSON") ?? true} /> Presencial</label>
             <label><input type="checkbox" name="modalities" value="ONLINE" defaultChecked={service?.modalities.includes("ONLINE") ?? false} /> En línea</label>
           </div>
-        </SubmitForm>
+          <fieldset className="offer-team">
+            <legend>Profesionales habilitados</legend>
+            {administrator && <p className="muted">Deje el precio vacío para usar el del servicio. Las citas previas conservan su importe.</p>}
+            {!catalog.professionals.length && <p>El centro aún no tiene profesionales activos.</p>}
+            {catalog.professionals.map(person => {
+              const link = service?.professionals.find(item => item.professionalId === person.id);
+              return <div key={person.id}>
+                <label><input type="checkbox" name="team" value={person.id} defaultChecked={link?.enabled} /> {person.person.displayName}</label>
+                {administrator && <label>Precio individual (USD)<input {...priceField} name={`price-${person.id}`}
+                  aria-label={`Precio de ${person.person.displayName} en USD`} defaultValue={dollars(link?.priceMinor)} /></label>}
+              </div>;
+            })}
+          </fieldset>
+          {administrator && <label className="offer-visible"><input type="checkbox" name="publish" defaultChecked={service?.published} /> Visible en el catálogo público</label>}
+        </SubmitForm>}
 
         <details className="action-details">
           <summary>Habilitación por profesional</summary>

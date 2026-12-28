@@ -72,13 +72,14 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false) {
+function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false) {
   // At schema 8 the trial flag and global identity audit are already part of
   // the baseline. Only columns and tables introduced in 9 may be omitted.
   const base = exact || normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
   const invitationRow = normalizeSetup
     ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
   const excluded = ["_prisma_migrations", "CenterCopilot"];
+  if (normalizeCatalog) excluded.push("CenterCatalog");
   if (!exact) excluded.push("CenterSetup", "CenterProvisioner");
   if (!exact && !normalizeSetup) excluded.push("GlobalIdentityEvent");
   if (!compareCenters) excluded.push("Center", "CenterMembership");
@@ -87,7 +88,10 @@ function snapshot(database, compareCenters = false, normalizeSetup = false, exac
       SELECT jsonb_build_object('table', %L, 'rows', count(*), 'sha256',
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
       FROM (SELECT %s AS row_data FROM public.%I t) rows;
-    $check$, tablename, CASE WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
+    $check$, tablename, CASE
+        WHEN ${normalizeCatalog} AND tablename = 'ServiceDefinition' THEN 'to_jsonb(t) - ARRAY[''published'', ''publicDescription'', ''creationKey'']'
+        WHEN ${normalizeCatalog} AND tablename = 'ServiceProfessional' THEN 'to_jsonb(t) - ''priceMinor'''
+        WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
       ELSE '${base.replaceAll("'", "''")}' END, tablename)
     FROM pg_tables WHERE schemaname = 'public'
       AND tablename NOT IN (${excluded.map(name => `'${name}'`).join(", ")})
@@ -421,7 +425,8 @@ try {
     assert.equal(beforeCopilot.find(row => row.table === table)?.rows, 1);
   }
   const setupArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  await cp(join(migrations, copilotName), join(setupDirectory, copilotName), { recursive: true });
+  output(migrate(setupConfig, upgradeDatabase));
   const copilot = appliedMigrations(upgradeDatabase);
   assert.deepEqual(copilot.slice(0, -1), configured);
   assert.equal(copilot.at(-1).split(":")[0], copilotName);
@@ -442,7 +447,7 @@ try {
   assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
   assert.deepEqual(fileManifest(upgradeDatabase), manifest);
   await verifyFiles(attachments, manifest);
-  output(migrate(config, upgradeDatabase));
+  output(migrate(setupConfig, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), copilot);
   const setupReturn = "fbe_setup_nine_return";
   runDocker(["exec", container, "createdb", "-U", user, setupReturn]);
@@ -455,6 +460,30 @@ try {
   const setupFiles = join(temp, "restored-setup-attachments");
   await cp(archivedFiles, setupFiles, { recursive: true });
   await verifyFiles(setupFiles, manifest);
+
+  phase = "upgrade-ten-to-catalog-and-restore-ten";
+  const beforeCatalog = snapshot(upgradeDatabase, true, false, true);
+  const catalogArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const catalog = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(catalog.slice(0, -1), copilot);
+  assert.equal(catalog.at(-1).split(":")[0], "202612280001_service_catalog");
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true, true), beforeCatalog);
+  assert.equal(sql(upgradeDatabase, `SELECT count(*) FROM "ServiceDefinition"
+    WHERE published OR "publicDescription" <> '' OR "creationKey" IS NOT NULL`), "0");
+  assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "ServiceProfessional" WHERE "priceMinor" IS NOT NULL'), "0");
+  assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCatalog"'), "0");
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  await verifyFiles(setupFiles, fileManifest(upgradeDatabase));
+  output(migrate(config, upgradeDatabase));
+  assert.deepEqual(appliedMigrations(upgradeDatabase), catalog);
+  const catalogReturn = "fbe_catalog_ten_return";
+  runDocker(["exec", container, "createdb", "-U", user, catalogReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", catalogReturn], { input: catalogArchive });
+  assert.deepEqual(appliedMigrations(catalogReturn), copilot);
+  assert.deepEqual(snapshot(catalogReturn, true, false, true), beforeCatalog);
+  assert.deepEqual(readLedger(catalogReturn), legacyLedger);
+  await verifyFiles(setupFiles, fileManifest(catalogReturn));
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -556,6 +585,7 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
+    catalogMigrations: catalog.length, returnedFromCatalog: copilot.length, reconciledCatalogTables: beforeCatalog.length,
     copilotMigrations: copilot.length, returnedFromCopilot: configured.length, reconciledSetupTables: beforeCopilot.length,
     setupOwnerAndGrantReconciled: true, copilotRuntimePrivilegesVerified: true,
     copilotInitiallyOff: true, copilotChromiumVerified: trial,
