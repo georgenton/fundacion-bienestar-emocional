@@ -124,16 +124,19 @@ try {
   await page.getByRole("heading", { name: "Agenda", exact: true }).waitFor();
   await page.getByLabel("Profesional para la reserva").selectOption(professional.accountId);
   await page.getByLabel("Inicio de la cita").fill(`${date}T09:00`);
-  await submit(page, button(page, "Revisar disponibilidad y precio"), "agenda/appointments/quote");
+  const estimate = await submit(page, button(page, "Revisar disponibilidad y precio"), "agenda/appointments/quote");
+  assert.equal(estimate.amountMinor, 2800);
   const held = await submit(page, button(page, "Crear reserva temporal"), "agenda/appointments/hold");
+  assert.equal(held.amountMinor, estimate.amountMinor);
   assert.equal(held.startsAt, `${date}T14:00:00.000Z`);
   let card = page.locator("article[data-appointment-status='HELD']").filter({ hasText: careCase.referenceCode });
-  await card.locator("summary").click();
+  await expand(card, "Acciones de cita");
   const confirmed = await submit(page, button(page, "Confirmar cita"), `agenda/appointments/${held.id}/confirm`);
   assert.equal(confirmed.status, "CONFIRMED");
 
   card = page.locator("article[data-appointment-status='CONFIRMED']").filter({ hasText: careCase.referenceCode });
-  const actions = card.locator("details");
+  // Payment and appointment actions are separate disclosures. Reopen only the appointment.
+  const actions = card.locator("details").filter({ has: page.getByText("Acciones de cita", { exact: true }) });
   if (await actions.getAttribute("open") === null) await actions.locator("summary").click();
   await card.getByLabel("Nuevo inicio").fill(`${date}T11:00`);
   await card.getByLabel("Motivo de reprogramación").fill("Reprogramación del ensayo sintético");
@@ -141,7 +144,7 @@ try {
   assert.equal(moved.previousId, held.id);
   assert.equal(moved.startsAt, `${date}T16:00:00.000Z`);
   card = page.locator("article[data-appointment-status='CONFIRMED']").filter({ hasText: careCase.referenceCode });
-  await card.locator("summary").click();
+  await expand(card, "Acciones de cita");
   await card.getByLabel("Quién cancela").selectOption("PATIENT");
   await card.getByLabel("Motivo de cancelación").fill("Cancelación del ensayo sintético");
   const cancelled = await submit(page, card.getByRole("button", { name: "Cancelar cita" }), `agenda/appointments/${moved.id}/cancel`);
