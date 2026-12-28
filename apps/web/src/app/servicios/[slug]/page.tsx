@@ -11,7 +11,8 @@ type Offer = {
   name: string; publicDescription: string; amountMinor: number; durationMinutes: number;
   modalities: Modality[]; professionals: { name: string; amountMinor: number }[];
 };
-type Directory = { name: string; color: string | null; services: Offer[] };
+type Directory = { name: string; specialty?: string; interests?: string; province?: string; city?: string; address?: string; monogram?: boolean;
+  contact?: { email: string; phone: string; whatsapp: string }; color: string | null; services: Offer[] };
 
 export default function CatalogPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -55,13 +56,18 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
   return <main className="journey-shell public-catalog" data-theme={appearance.theme}>
     <header>
       <div className="catalog-identity">
-        {slug === "fundacion" ? <img src="/fundacion/logotipo.png" alt={directory.name} width={176} height={85} />
+        {slug === "fundacion" && !directory.monogram ? <img src="/fundacion/logotipo.png" alt={directory.name} width={176} height={85} />
           : <><b style={{ borderColor: directory.color ?? undefined }}>{centerMark(directory.name)}</b>{directory.name}</>}
       </div>
       <AppearanceChoices {...appearance} className="journey-themes" />
     </header>
     <section className="catalog-content" aria-label="Catálogo público">
       <p className="journey-kicker">Centro de ensayo · Datos ficticios</p>
+      {directory.specialty && <section className="panel">
+        <h2>{directory.specialty}</h2><p>{directory.interests}</p>
+        <address>{directory.address}, {directory.city} · {directory.province}, Ecuador</address>
+        {directory.contact && <p>{[directory.contact.email, directory.contact.phone, directory.contact.whatsapp].filter(Boolean).join(" · ")}</p>}
+      </section>}
       {!!services.length && <ol className="catalog-steps" aria-label="Pasos de la consulta">
         <li aria-current={!selected ? "step" : undefined}>Servicio</li>
         <li aria-current={selected ? "step" : undefined}>Profesionales</li>

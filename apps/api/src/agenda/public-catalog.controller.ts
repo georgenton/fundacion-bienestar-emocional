@@ -1,3 +1,4 @@
+import type { centerCard } from "./center-profile.js";
 import { Controller, Get, Header, NotFoundException, Param } from "@nestjs/common";
 import { activeAccount, activeRole, centerMembershipScope, enabledCenters } from "@fbe/access-policy";
 import { centerPrisma, inCenter, prisma } from "@fbe/database";
@@ -42,8 +43,13 @@ export class PublicCatalogController {
           },
         },
       });
+      const card = settings.profile as ReturnType<typeof centerCard> | null;
       return {
-        name: setup?.brandName ?? center.name, color: setup?.brandColor ?? null,
+        name: card?.name ?? setup?.brandName ?? center.name, color: setup?.brandColor ?? null,
+        ...(card ? { specialty: card.specialty, interests: card.interests, city: card.city, province: card.province,
+          address: card.address, monogram: card.monogram,
+          ...(card.publicContact ? { contact: { email: card.email, phone: card.mainPhone, whatsapp: card.whatsapp } } : {}),
+        } : {}),
         services: services.flatMap(({ tariffs, professionals, ...service }) => {
           const base = tariffs[0];
           if (!base || base.currency !== "USD") return [];

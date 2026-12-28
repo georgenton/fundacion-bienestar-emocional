@@ -464,7 +464,9 @@ try {
   phase = "upgrade-ten-to-catalog-and-restore-ten";
   const beforeCatalog = snapshot(upgradeDatabase, true, false, true);
   const catalogArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  const catalogName = "202612280001_service_catalog";
+  await cp(join(migrations, catalogName), join(setupDirectory, catalogName), { recursive: true });
+  output(migrate(setupConfig, upgradeDatabase));
   const catalog = appliedMigrations(upgradeDatabase);
   assert.deepEqual(catalog.slice(0, -1), copilot);
   assert.equal(catalog.at(-1).split(":")[0], "202612280001_service_catalog");
@@ -475,7 +477,7 @@ try {
   assert.equal(sql(upgradeDatabase, 'SELECT count(*) FROM "CenterCatalog"'), "0");
   assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
   await verifyFiles(setupFiles, fileManifest(upgradeDatabase));
-  output(migrate(config, upgradeDatabase));
+  output(migrate(setupConfig, upgradeDatabase));
   assert.deepEqual(appliedMigrations(upgradeDatabase), catalog);
   const catalogReturn = "fbe_catalog_ten_return";
   runDocker(["exec", container, "createdb", "-U", user, catalogReturn]);
@@ -484,6 +486,22 @@ try {
   assert.deepEqual(snapshot(catalogReturn, true, false, true), beforeCatalog);
   assert.deepEqual(readLedger(catalogReturn), legacyLedger);
   await verifyFiles(setupFiles, fileManifest(catalogReturn));
+
+  phase = "upgrade-eleven-to-directory-and-restore-eleven";
+  const beforeDirectory = snapshot(upgradeDatabase, true, false, true);
+  const directoryArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const directory = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(directory.slice(0, -1), catalog);
+  assert.equal(directory.at(-1).split(":")[0], "202612280002_center_directory");
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true), beforeDirectory);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  const directoryReturn = "fbe_directory_eleven_return";
+  runDocker(["exec", container, "createdb", "-U", user, directoryReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", directoryReturn], { input: directoryArchive });
+  assert.deepEqual(appliedMigrations(directoryReturn), catalog);
+  assert.deepEqual(snapshot(directoryReturn, true, false, true), beforeDirectory);
+  await verifyFiles(setupFiles, fileManifest(directoryReturn));
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -585,6 +603,7 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
+    directoryMigrations: directory.length, returnedFromDirectory: catalog.length, reconciledDirectoryTables: beforeDirectory.length,
     catalogMigrations: catalog.length, returnedFromCatalog: copilot.length, reconciledCatalogTables: beforeCatalog.length,
     copilotMigrations: copilot.length, returnedFromCopilot: configured.length, reconciledSetupTables: beforeCopilot.length,
     setupOwnerAndGrantReconciled: true, copilotRuntimePrivilegesVerified: true,

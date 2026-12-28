@@ -470,6 +470,9 @@ enum CancellationParty {
 }
 
 model CenterCatalog {
+  profile Json?
+  representative Json?
+  revision Int @default(0)
   centerId String @id @db.Uuid
   published Boolean @default(false)
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)

@@ -6,8 +6,8 @@ import { Icon } from "./journey/shell";
 
 const settings = {
   Principal: [["agenda", "Citas"], ["people", "Pacientes"]],
-  Clínica: [["catalog", "Servicios"], ["hours", "Horario laboral"]],
-  Administración: [["team", "Profesionales"]],
+  Clínica: [["catalog", "Servicios"], ["hours", "Horario laboral"], ["profile", "Centro"], ["representative", "Representante"]],
+  Administración: [["directory", "Profesionales"]],
   Finanzas: [["economy", "Cobros"]],
   Configuración: [],
 } as const;
@@ -15,7 +15,7 @@ const settings = {
 const planned = {
   Principal: [["Dashboard", "B5"]],
   Clínica: [["Consultorios", "B2"], ["Sesiones clínicas", "B4"], ["Formularios", "B4"],
-    ["Imagen de documentos", "B4"], ["Centro", "B1"], ["Representante", "B1"], ["Días no laborables", "B2"]],
+    ["Imagen de documentos", "B4"], ["Días no laborables", "B2"]],
   Administración: [["Consentimiento informado", "B4"], ["Consentimientos", "B4"], ["Derechos del paciente", "B4"]],
   Finanzas: [["Métodos de pago", "B3"], ["Pago para reservar", "B3"], ["Modo de cobros", "B3"], ["Mi suscripción", "B5"]],
   Configuración: [["Generales", "B5"], ["Google Calendar", "B5"], ["Mi perfil", "B5"], ["Seguridad", "B5"]],
@@ -95,7 +95,7 @@ export function AdminShell({ name, accountId, brand, foundation, selector, links
     </nav>
     <div className="workspace admin-content">
       <div className="admin-location"><span>{location} / {pane === "catalog" ? "Servicios" : current}</span>
-        <h1>{pane === "catalog" ? "Configuración del centro" : "Panel de trabajo"}</h1></div>
+        <h1>{["catalog", "profile", "representative"].includes(pane) ? "Configuración del centro" : "Panel de trabajo"}</h1></div>
       {children}
     </div>
   </div>;
