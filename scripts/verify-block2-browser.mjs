@@ -87,11 +87,19 @@ try {
   await button(page, "Personas").click();
   await page.getByLabel("Nombre de la persona").fill(personName);
   await page.getByLabel("Correo de contacto (opcional)").fill("contacto-navegador@example.test");
+  const registration = page.locator("form").filter({ has: button(page, "Guardar persona") });
+  await registration.getByLabel("Tipo de documento").selectOption("PASSPORT");
+  await registration.getByLabel("Documento de ensayo").fill("SYN-" + testId);
   const person = await submit(page, button(page, "Guardar persona"), "people");
+  assert.equal(person.documentKey, "PASSPORT/EC/SYN" + testId.toUpperCase());
   assert.equal(person.userAccount, null);
   await page.getByRole("heading", { name: personName }).waitFor();
-  await page.getByLabel("Nombre o correo de contacto").fill(personName);
-  await submit(page, button(page, "Buscar"), "people", "GET");
+  const search = page.getByRole("searchbox", { name: /Nombre, correo o documento/ });
+  for (const query of [personName, "passport/ec/syn-" + testId]) {
+    await search.fill(query);
+    const list = await submit(page, button(page, "Buscar"), "people", "GET");
+    assert.deepEqual(list.map(item => item.id), [person.id]);
+  }
   await page.getByRole("button", { name: new RegExp(personName) }).waitFor();
 
   await expand(page, "Abrir caso individual");
