@@ -22,6 +22,11 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 
 const errors: Record<string, string> = {
   HOURS_OVERLAP: "Los bloques del mismo día no pueden cruzarse.",
+  SERVICE_QUOTE_CHANGED: "Cambió el precio o la duración. Revise la cotización antes de continuar.",
+  PERSON_STALE: "La ficha cambió. Vuelva a abrirla para revisar las modificaciones.",
+  DOCUMENT_IN_USE: "El documento ya figura en este centro. Busque la ficha con el tipo, país y número.",
+  IDENTITY_REVIEW_REQUIRED: "La corrección de documento requiere revisión de identidad.",
+  TEST_PERSON_DOCUMENT: "Use un documento de ensayo 000 y siete cifras o un pasaporte SYN seguido de tres a quince letras o dígitos.",
   CENTER_CLOSED: "El centro está cerrado para parte de esa franja.",
   SCHEDULE_STALE: "El horario cambió en otra sesión. Recargue antes de volver a editar.",
   ROOM_UNAVAILABLE: "No queda un consultorio disponible durante toda la sesión y su margen.",

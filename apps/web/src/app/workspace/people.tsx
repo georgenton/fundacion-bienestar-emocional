@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { dateLabel, explain, modalities, toInstant, type CaseSummary, type Catalog } from "../../lib/operations";
+import { DocumentFields, readDocument } from "../document-fields";
+import { dateLabel, explain, modalities, tariffLabel, toInstant, type CaseSummary, type Catalog } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
 
 type Person = {
+  documentKey: string | null; administrativeVersion: number;
   id: string; displayName: string; contactEmail: string | null; userAccount: { id: string; status: string } | null;
 };
 type Assignment = {
@@ -19,6 +21,40 @@ function accessLabel(person: PersonDetail) {
   if (person.userAccount.status !== "ACTIVE") return "Cuenta vinculada · Inactiva";
   if (person.membershipStatus === "REVOKED") return "Cuenta vinculada · Membresía revocada";
   return person.membershipStatus === "ACTIVE" ? "Cuenta vinculada · Activa" : "Cuenta vinculada · Sin acceso al centro";
+}
+
+type Inquiry = {
+  requestId: string; startsAt: string; amountMinor: number; represented: boolean; service: string;
+  documentKey: string; email: string; modality: keyof typeof modalities;
+};
+
+function Inquiries({ request }: { request: Requester }) {
+  const [rows, setRows] = useState<Inquiry[]>();
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const pending = new AbortController();
+    request<Inquiry[]>("booking-inquiries", undefined, pending.signal)
+      .then(data => { if (!pending.signal.aborted) setRows(data); })
+      .catch(error => { if (!pending.signal.aborted) setError(explain(error)); });
+    return () => pending.abort();
+  }, [open, request]);
+  return <details className="action-details" onToggle={event => {
+    setRows(undefined);
+    setError("");
+    setOpen(event.currentTarget.open);
+  }}>
+    <summary>Solicitudes del portal · Por vincular</summary>
+    <p>Últimas 50 del centro. Verifique identidad, representación, caso y condiciones antes de apartar una hora.</p>
+    {error ? <p role="alert">{error}</p> : !rows ? <p role="status">Consultando…</p> :
+      !rows.length ? <p>Sin solicitudes.</p> : rows.map(row => <article className="record" key={row.requestId}>
+        <strong>{row.service} · {dateLabel(row.startsAt)}</strong>
+        <p>{modalities[row.modality]} · Cotización de ensayo {tariffLabel(row.amountMinor)}</p>
+        <p>{row.documentKey} · {row.email}</p>
+        <p>{row.represented ? "Representación pendiente de verificar" : "Identidad pendiente de verificar"}</p>
+      </article>)}
+  </details>;
 }
 
 export function People({ request, catalog, book, canRevoke }: {
@@ -54,12 +90,13 @@ export function People({ request, catalog, book, canRevoke }: {
     <div className="people-layout">
       <section className="panel">
         <h2>Personas</h2>
+        <Inquiries request={request} />
         <form role="search" className="search-form" onSubmit={event => {
           event.preventDefault();
           setError("");
           setTerm(field(new FormData(event.currentTarget), "query"));
         }}>
-          <label>Nombre o correo de contacto<input type="search" name="query" maxLength={120} /></label>
+          <label>Nombre, correo o documento (PASSPORT/EC/SYNABC)<input type="search" name="query" maxLength={120} /></label>
           <button className="secondary">Buscar</button>
         </form>
         {error ? <p className="message" role="alert">{error}</p> : null}
@@ -79,7 +116,7 @@ export function People({ request, catalog, book, canRevoke }: {
           <summary>Registrar persona</summary>
           <SubmitForm label="Guardar persona" submit={async (data, form) => {
             const created = await request<Person>("people", {
-              displayName: field(data, "displayName"), contactEmail: field(data, "contactEmail"),
+              displayName: field(data, "displayName"), document: readDocument(data), contactEmail: field(data, "contactEmail"),
             });
             form.reset();
             setSelected(created.id);
@@ -87,6 +124,7 @@ export function People({ request, catalog, book, canRevoke }: {
             refresh();
             return "Persona registrada sin cuenta.";
           }}>
+            <DocumentFields />
             <label>Nombre de la persona<input name="displayName" autoComplete="off" minLength={3} maxLength={120} required /></label>
             <label>Correo de contacto (opcional)<input name="contactEmail" type="email" autoComplete="off" placeholder="contacto@example.test" /></label>
           </SubmitForm>
@@ -110,6 +148,19 @@ function PersonCard({ person, catalog, request, refresh, book, canRevoke }: {
   return (
     <>
       <h2>{person.displayName}</h2>
+      <details className="action-details" key={person.administrativeVersion}>
+        <summary>Editar ficha administrativa</summary>
+        <SubmitForm label="Actualizar ficha" submit={async data => {
+          await request(`people/${person.id}/administrative`, { version: person.administrativeVersion,
+            displayName: field(data, "displayName"), contactEmail: field(data, "contactEmail"), document: readDocument(data) });
+          refresh();
+          return "Ficha actualizada.";
+        }}>
+          <label>Nombre administrativo<input name="displayName" defaultValue={person.displayName} minLength={3} maxLength={120} required /></label>
+          <label>Contacto sintético<input name="contactEmail" type="email" defaultValue={person.contactEmail ?? ""} /></label>
+          {person.documentKey ? <p>Documento registrado · {person.documentKey}</p> : <DocumentFields />}
+        </SubmitForm>
+      </details>
       {canRevoke && person.userAccount && person.membershipStatus === "ACTIVE" && <details className="action-details">
         <summary>Retirar acceso al centro</summary>
         <SubmitForm label="Confirmar retiro" submit={async () => {

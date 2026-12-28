@@ -429,6 +429,146 @@ try {
     await call(admin, foundation, path, { ...config, rooms: [], closed: [], scheduleVersion: 5 });
   }
 
+  phase = "public selection, identity and quote replay";
+  {
+    const adminPlan = await call(admin, foundation, "agenda/catalog");
+    const entry = adminPlan.services.find(service => service.id === a.service.id);
+    const offerData = {
+      id: a.service.id, name: entry.name, durationMinutes: entry.durationMinutes, marginMinutes: entry.marginMinutes,
+      modalities: ["ONLINE"], enabled: true, offer: {
+        description: "Sesión de ensayo", published: true, amountMinor: 2000,
+        team: [{ professionalId: shared.accountId, priceMinor: 4200 }],
+      },
+    };
+    await call(admin, foundation, "agenda/catalog/services", offerData);
+    await call(admin, foundation, "agenda/catalog/publication", { published: true });
+    const site = "public/catalog/fundacion";
+    const current = async () => (await call(admin, null, site)).services.find(item => item.professionals.some(pro => pro.amountMinor === 4200));
+    const offer = await current();
+    const option = offer.professionals[0].option;
+    const selection = { date: localDay(14), modality: "ONLINE", option };
+    const slots = async (input = selection) => call(desk, horizon, site + "/slots", input);
+    await call(admin, null, site + "/slots", { ...selection, date: localDay(0) }).then(result =>
+      assert.equal(result.options.length, 0));
+    await call(admin, null, site + "/slots", { ...selection, date: "2027-02-31" }, 400);
+    await call(admin, null, "public/catalog/horizonte-ensayo/slots", selection, 404);
+    const availability = await slots();
+    assert.equal(availability.trial, true);
+    const [first, next] = availability.options;
+    assert.deepEqual(Object.keys(first).sort(), ["amountMinor", "quote", "startsAt"]);
+    assert.equal(first.amountMinor, 4200);
+    assert(!JSON.stringify(availability).includes(a.person.id));
+    const doc = { type: "PASSPORT", number: "syn-123ABC", country: "ec" };
+    const input = { ...selection, quote: first.quote, document: doc, represented: true,
+      email: "solicitud-sintetica@example.test", requestId: randomUUID() };
+    const accepted = { status: "PENDING_LINK", payment: "DEMO_ONLY" };
+    const write = body => call(admin, null, site + "/inquiries", body);
+    const before = await prisma.appointment.count();
+    const sent = await Promise.all([write(input), write(input)]);
+    assert.deepEqual(sent, [accepted, accepted]);
+    await call(admin, null, site + "/inquiries", { ...input, represented: false }, 409);
+    await call(admin, null, site + "/inquiries", { ...input, requestId: randomUUID(), email: "externo@example.com" }, 400);
+    await call(admin, null, site + "/inquiries", { ...input, requestId: randomUUID(), quote: "0".repeat(64) }, 409);
+    assert.equal(await prisma.appointment.count(), before);
+    assert.equal(await prisma.bookingInquiry.count({ where: { centerId: foundation } }), 1);
+    assert.equal((await call(desk, foundation, "booking-inquiries"))[0].represented, true);
+    assert.deepEqual(await call(desk, horizon, "booking-inquiries"), []);
+    await call(clinician, foundation, "booking-inquiries", undefined, 403);
+    const reserve = hold(a, first.startsAt, randomUUID());
+    const claim = await call(desk, foundation, "agenda/appointments/hold", reserve);
+    assert.equal(claim.amountMinor, first.amountMinor);
+    assert.equal((await slots()).options.some(item => item.quote === first.quote), false);
+    const stale = await call(admin, null, site + "/inquiries", { ...input, requestId: randomUUID() }, 409);
+    assert.equal(stale.code, "SELECTION_CHANGED");
+    assert.deepEqual(await write(input), accepted);
+    await prisma.appointment.update({ where: { id: claim.id }, data: { holdExpiresAt: new Date(Date.now() - 2000) } });
+    assert((await slots()).options.some(slot => slot.quote === first.quote));
+    const documents = [doc, { ...doc, country: "PE" }, { ...doc, number: "SYN-123ABD" }];
+    const register = (document, center = foundation, expected = 201) =>
+      call(desk, center, "people", { displayName: "Solicitud ficticia", contactEmail: input.email, document }, expected);
+    const people = [];
+    for (const document of documents) people.push(await register(document));
+    assert.equal(new Set(people.map(person => person.id)).size, 3);
+    assert.notEqual((await register(doc, horizon)).id, people[0].id);
+    await register({ ...doc, number: "SYN123ABC", country: "EC" }, foundation, 409);
+    await register({ ...doc, type: "ID" }, foundation, 400);
+    assert.deepEqual(await write({ ...input, quote: next.quote, requestId: randomUUID() }), accepted);
+    await call(desk, horizon, "people/" + people[0].id, undefined, 404);
+    const update = "people/" + people[0].id + "/administrative";
+    const change = { displayName: "Perfil sintético editado", version: 0, contactEmail: input.email };
+    await call(clinician, foundation, update, change, 403);
+    await call(desk, foundation, update, change);
+    await call(desk, foundation, update, change, 409);
+    assert.equal((await call(desk, foundation, "people/" + people[0].id)).userAccount, null);
+    const byKey = await call(desk, foundation, "people?q=" + encodeURIComponent("passport/ec/syn-123abc"));
+    assert.deepEqual(byKey.map(row => row.id), [people[0].id]);
+    const visit = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    visit.setDefaultTimeout(10000);
+    await visit.goto(web + "/servicios/fundacion");
+    await button(visit, "Ver profesionales y precios").click();
+    const open = visit.locator(".public-times");
+    await open.locator('input[type=date]').fill(selection.date);
+    await button(visit, "Ver horarios").click();
+    await open.locator(".slot-buttons button").first().click();
+    await open.locator('input[name=number]').fill("0007777777");
+    await open.locator('input[name=contact]').fill("turno-de-prueba@example.test");
+    await open.locator('input[name=accept]').check();
+    const view = await browser.newPage();
+    await view.goto(web + "/servicios/fundacion");
+    await button(view, "Ver profesionales y precios").click();
+    await view.locator('.public-times input[type=date]').fill(selection.date);
+    await button(view, "Ver horarios").click();
+    await view.locator(".slot-buttons button").first().waitFor();
+    await view.close();
+    if (evidence) {
+      for (const width of [1440, 390, 320]) {
+        await visit.setViewportSize({ width, height: 900 });
+        assert(await visit.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await visit.screenshot({ path: resolve(evidence, "b2-franjas-" + width + ".png"), fullPage: true,
+          mask: [open.locator("input[name=contact]"), open.locator("input[name=number]")] });
+      }
+    }
+    const contender = await call(desk, foundation, "agenda/appointments/hold", hold(a, first.startsAt, randomUUID()));
+    await button(visit, "Solicitar vinculación").click();
+    await visit.getByText(/La tarifa o el horario cambió/).waitFor();
+    assert.equal(await open.locator('input[name=number]').inputValue(), "0007777777");
+    assert.equal(await open.locator('input[name=contact]').inputValue(), "turno-de-prueba@example.test");
+    await open.locator(".slot-buttons button").first().click();
+    await open.locator('input[name=accept]').check();
+    let lost = true;
+    let fingerprint;
+    await visit.route("**/api/public/catalog/*/inquiries", async route => {
+      if (lost) {
+        lost = false;
+        fingerprint = route.request().postDataJSON().requestId;
+        assert.equal((await route.fetch()).status(), 201);
+        await route.abort();
+        return;
+      }
+      assert.equal(route.request().postDataJSON().requestId, fingerprint);
+      await route.continue();
+    });
+    await button(visit, "Solicitar vinculación").click();
+    await button(visit, "Reconciliar solicitud").click();
+    await visit.getByText("Solicitud pendiente de vinculación").waitFor();
+    assert.equal(await prisma.bookingInquiry.count({ where: { centerId: foundation, requestId: fingerprint } }), 1);
+    await visit.close();
+    await prisma.appointment.update({ where: { id: contender.id }, data: { holdExpiresAt: new Date(Date.now() - 2000) } });
+    const estimateInput = hold(a, next.startsAt, randomUUID());
+    const price = await call(desk, foundation, "agenda/appointments/quote", estimateInput);
+    assert.equal(price.quote, next.quote);
+    await call(admin, foundation, "agenda/catalog/services", { ...offerData, offer: { ...offerData.offer,
+      team: [{ professionalId: shared.accountId, priceMinor: 4400 }] } });
+    const expiredPrice = await call(desk, foundation, "agenda/appointments/hold", { ...estimateInput, quote: price.quote }, 409);
+    assert.equal(expiredPrice.code, "SERVICE_QUOTE_CHANGED");
+
+    await call(admin, null, site + "/inquiries", { ...input, requestId: randomUUID(), quote: next.quote }, 409);
+    assert.equal((await slots()).options[0].amountMinor, 4400);
+    assert.deepEqual(await write(input), accepted);
+    assert.equal((await call(desk, foundation, "booking-inquiries")).find(row => row.requestId === input.requestId).amountMinor, 4200);
+    await call(admin, foundation, "agenda/catalog/services", { ...offerData, offer: { ...offerData.offer, published: false } });
+  }
+
   phase = "one synthetic meeting per booking across centers";
   const letters = length => Array.from(randomBytes(length), byte => String.fromCharCode(97 + byte % 26)).join("");
   const meeting = { url: `https://meet.google.com/${letters(3)}-${letters(4)}-${letters(3)}`, safetyChecked: true };
@@ -448,6 +588,11 @@ try {
     assert.deepEqual(await command(declare), site.receipt);
     await command({ action: "VERIFY", receiptId: site.receipt.id, confirmed: true });
     await command({ action: "APPLY", receiptId: site.receipt.id, obligationId: site.obligation.id, amountMinor: 600, currency: "USD" });
+    const projection = (await call(accounting, site.centerId, "economy")).obligations.find(row => row.id === site.obligation.id);
+    assert.equal(projection.appointmentId, site.booking.id);
+    assert.equal(projection.amountMinor, site.booking.amountMinor);
+    assert.equal(projection.appliedMinor, 600);
+    assert.equal(projection.dueMinor, site.booking.amountMinor - 600);
     site.donation = await command({ action: "DECLARE", kind: "DONATION", payerId: site.person.id,
       amountMinor: 100, currency: "USD", reference: "SYN-DONATION-CENTER" });
     const doc = Buffer.from(`Documento ficticio de ${site.centerId === foundation ? "Fundación" : "Horizonte"}.\n`);

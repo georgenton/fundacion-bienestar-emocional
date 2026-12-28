@@ -59,3 +59,13 @@ main.public-catalog { padding: 0 20px 60px; min-height: 100dvh; overflow-wrap: a
   .catalog-content { margin-top: 20px; }
   .catalog-price button { width: 100%; }
 }
+
+.public-times { border-top: 1px solid var(--j-line); margin-top: 18px; }
+.public-times fieldset { min-width: 0; border: 0; padding: 0; display: grid; gap: 12px; margin: 16px 0; }
+.public-times legend { font-weight: 700; margin-bottom: 10px; }
+.public-times label { display: block; min-width: 0; }
+.public-times input:not([type=checkbox]), .public-times select {
+  display: block; width: 100%; min-width: 0; min-height: 44px; padding: 8px; font: inherit; border: 1px solid var(--j-line);
+}
+.public-times .slot-buttons { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(142px,100%),1fr)); gap: 8px; }
+.public-times button[aria-pressed=true] { outline: 3px solid currentColor; outline-offset: 1px; }

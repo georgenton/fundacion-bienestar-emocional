@@ -72,13 +72,14 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false, normalizeSchedule = false) {
+function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false, normalizeSchedule = false, normalizeInquiries = false) {
   // At schema 8 the trial flag and global identity audit are already part of
   // the baseline. Only columns and tables introduced in 9 may be omitted.
   const base = exact || normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
   const invitationRow = normalizeSetup
     ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
   const excluded = ["_prisma_migrations", "CenterCopilot"];
+  if (normalizeInquiries) excluded.push("BookingInquiry");
   if (normalizeCatalog) excluded.push("CenterCatalog");
   if (!exact) excluded.push("CenterSetup", "CenterProvisioner");
   if (!exact && !normalizeSetup) excluded.push("GlobalIdentityEvent");
@@ -89,6 +90,7 @@ function snapshot(database, compareCenters = false, normalizeSetup = false, exac
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
       FROM (SELECT %s AS row_data FROM public.%I t) rows;
     $check$, tablename, CASE
+        WHEN ${normalizeInquiries} AND tablename = 'Person' THEN 'to_jsonb(t) - ARRAY[''administrativeVersion'', ''documentKey'']'
         WHEN ${normalizeSchedule} AND tablename = 'CenterCatalog' THEN 'to_jsonb(t) - ARRAY[''schedule'', ''scheduleVersion'']'
         WHEN ${normalizeSchedule} AND tablename = 'Appointment' THEN 'to_jsonb(t) - ARRAY[''room'',''roomCenterId'']'
         WHEN ${normalizeCatalog} AND tablename = 'ServiceDefinition' THEN 'to_jsonb(t) - ARRAY[''published'', ''publicDescription'', ''creationKey'', ''quotaPeriod'', ''quotaCount'']'
@@ -510,7 +512,8 @@ try {
   phase = "upgrade-twelve-to-schedule-and-restore-twelve";
   const beforeSchedule = snapshot(upgradeDatabase, true, false, true);
   const scheduleArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  await cp(join(migrations, "202612280003_agenda_capacity"), join(setupDirectory, "202612280003_agenda_capacity"), { recursive: true });
+  output(migrate(setupConfig, upgradeDatabase));
   const schedule = appliedMigrations(upgradeDatabase);
   assert.deepEqual(schedule.slice(0, -1), directory);
   assert.equal(schedule.at(-1).split(":")[0], "202612280003_agenda_capacity");
@@ -522,6 +525,22 @@ try {
   assert.deepEqual(appliedMigrations(scheduleReturn), directory);
   assert.deepEqual(snapshot(scheduleReturn, true, false, true), beforeSchedule);
   await verifyFiles(setupFiles, fileManifest(scheduleReturn));
+
+  phase = "upgrade-thirteen-to-inquiries-and-restore-thirteen";
+  const beforeInquiries = snapshot(upgradeDatabase, true, false, true);
+  const inquiryArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const inquiry = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(inquiry.slice(0, -1), schedule);
+  assert.equal(inquiry.at(-1).split(":")[0], "202612280004_synthetic_inquiries");
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true, false, false, true), beforeInquiries);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  const inquiryReturn = "fbe_inquiry_thirteen_return";
+  runDocker(["exec", container, "createdb", "-U", user, inquiryReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", inquiryReturn], { input: inquiryArchive });
+  assert.deepEqual(appliedMigrations(inquiryReturn), schedule);
+  assert.deepEqual(snapshot(inquiryReturn, true, false, true), beforeInquiries);
+  await verifyFiles(setupFiles, fileManifest(inquiryReturn));
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -623,6 +642,7 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
+    inquiryMigrations: inquiry.length, returnedFromInquiries: schedule.length, reconciledInquiryTables: beforeInquiries.length,
     scheduleMigrations: schedule.length, returnedFromSchedule: directory.length, reconciledScheduleTables: beforeSchedule.length,
     directoryMigrations: directory.length, returnedFromDirectory: catalog.length, reconciledDirectoryTables: beforeDirectory.length,
     catalogMigrations: catalog.length, returnedFromCatalog: copilot.length, reconciledCatalogTables: beforeCatalog.length,

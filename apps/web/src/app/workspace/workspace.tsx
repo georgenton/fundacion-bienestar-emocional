@@ -183,7 +183,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
         canRevoke={scope.capabilities.includes("account:disable")} /> : null}
       {pane === "cases" ? <CaseList request={request} cases={cases} /> : null}
       {pane === "agenda" && canSeeAgenda ? <Agenda key={initialCase} request={request} catalog={catalog}
-        canManage={canManageAgenda} initialCase={initialCase} cases={cases} /> : null}
+        canManage={canManageAgenda} ledger={!!economy} initialCase={initialCase} cases={cases} /> : null}
       {pane === "clinical" && clinical ? <ClinicalWorkspace cases={cases} roles={scope.roleCodes} coordinator={coordinator} request={request} guard={guard} /> : null}
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}

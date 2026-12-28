@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { dateLabel, explain, localDay, modalities, moveDay, tariffLabel, timeLabel, toInstant, timezone,
+import { ApiError, dateLabel, explain, localDay, modalities, moveDay, tariffLabel, timeLabel, toInstant, timezone,
   type CaseSummary, type Catalog, type Modality, type Professional } from "../../lib/operations";
 import { field, ProfessionalOptions, SubmitForm, type Requester } from "./common";
 
+import type { Obligation } from "./economy";
 import { VideoAccess } from "./portal";
 
+type Estimate = { quote: string; amountMinor: number; currency: string; endsAt: string; marginMinutes: number; durationMinutes: number };
 type Appointment = {
   id: string; caseId: string; startsAt: string; endsAt: string; occupiedUntil: string;
   room: string | null; professionalId: string; serviceName: string; modality: Modality;
@@ -23,12 +25,13 @@ const attributions = { PATIENT: "Paciente", PROFESSIONAL: "Profesional", ADMINIS
 const days = new Intl.DateTimeFormat("es-EC", { timeZone: "UTC", dateStyle: "full" });
 
 export function Agenda({
-  request, catalog, canManage, initialCase, cases,
-}: { request: Requester; catalog: Catalog; canManage: boolean; initialCase: string; cases: CaseSummary[] }) {
+  request, catalog, canManage, ledger, initialCase, cases,
+}: { request: Requester; catalog: Catalog; canManage: boolean; ledger: boolean; initialCase: string; cases: CaseSummary[] }) {
   const [day, setDay] = useState(() => localDay());
   const [view, setView] = useState("1");
   const range = view === "list" ? 7 : Number(view);
   const [filter, setFilter] = useState("");
+  const [estimate, setEstimate] = useState<(Estimate & { input: string })>();
   const [caseId, setCaseId] = useState(initialCase);
   const [rows, setRows] = useState<Appointment[]>([]);
   const [revision, setRevision] = useState(0);
@@ -70,6 +73,10 @@ export function Agenda({
       setMessage(`${states[result.status]} · ${dateLabel(result.startsAt)}`);
       return result;
     } catch (error) {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        requestKeys.current.delete(operation);
+        if (route === "hold") setEstimate(undefined);
+      }
       setMessage("");
       throw error;
     }
@@ -93,19 +100,27 @@ export function Agenda({
       </div>
       {canManage ? <details className="action-details" open={Boolean(initialCase)}>
         <summary>Reservar cita</summary>
-        <SubmitForm label="Crear reserva temporal" submit={async data => {
-          const held = await mutate("hold", {
-            caseId, professionalId: field(data, "professionalId"), startsAt: toInstant(field(data, "start")),
-          });
+        <SubmitForm label={estimate ? "Crear reserva temporal" : "Revisar disponibilidad y precio"} submit={async data => {
+          const selection = { caseId, professionalId: field(data, "professionalId"), startsAt: toInstant(field(data, "start")) };
+          const fingerprint = JSON.stringify(selection);
+          if (!estimate || estimate.input !== fingerprint) {
+            const price = await request<Estimate>("agenda/appointments/quote", selection);
+            setEstimate({ ...price, input: fingerprint });
+            return "Revise la tarifa vigente para la fecha elegida antes de apartar.";
+          }
+          const held = await mutate("hold", { ...selection, quote: estimate.quote });
+          setEstimate(undefined);
           setFilter("");
           return held.holdExpiresAt ? `Confirme antes de ${timeLabel(held.holdExpiresAt)}.` : "Reserva guardada.";
         }}>
-          <label>Caso<select name="caseId" value={caseId} onChange={event => setCaseId(event.target.value)} required>
+          <label>Caso<select name="caseId" value={caseId} onChange={event => { setCaseId(event.target.value); setEstimate(undefined); }} required>
             <option value="">Seleccione un caso abierto</option>
             {bookableCases.map(careCase => <option key={careCase.id} value={careCase.id}>{careCase.referenceCode}</option>)}
           </select></label>
-          <label>Profesional para la reserva<select key={caseId} name="professionalId" required><ProfessionalOptions professionals={eligible(caseId)} /></select></label>
-          <label>Inicio de la cita<input type="datetime-local" name="start" key={day} defaultValue={`${day}T09:00`} required /></label>
+          <label>Profesional para la reserva<select key={caseId} name="professionalId" onChange={() => setEstimate(undefined)} required><ProfessionalOptions professionals={eligible(caseId)} /></select></label>
+          <label>Inicio de la cita<input type="datetime-local" name="start" onChange={() => setEstimate(undefined)} key={day} defaultValue={`${day}T09:00`} required /></label>
+          {estimate && <p role="status">Precio para esta fecha · {estimate.amountMinor === 0 ? "Gratuita" : tariffLabel(estimate.amountMinor, estimate.currency)}
+            {" "}· {estimate.durationMinutes} min más {estimate.marginMinutes} min de margen. Apartado provisional hasta diez minutos.</p>}
         </SubmitForm>
       </details> : null}
       {message ? <p className="status" role="status">{message}</p> : null}
@@ -113,13 +128,13 @@ export function Agenda({
       {!rows.length && !error ? <p className="muted">No hay citas visibles en este período.</p> : null}
       {view === "list" ? rows.map(item => <div className="agenda-day" key={item.id}>
         <strong>{dateLabel(item.startsAt)}</strong>
-        <AppointmentCard item={item} canManage={canManage} professionals={eligible(item.caseId)} mutate={mutate} request={request} />
+        <AppointmentCard item={item} ledger={ledger} canManage={canManage} professionals={eligible(item.caseId)} mutate={mutate} request={request} />
       </div>) : Array.from({ length: range }, (_, i) => moveDay(day, i)).map(date => {
         const items = rows.filter(row => localDay(row.startsAt) === date ||
           (date === day && localDay(row.startsAt) < day));
         return items.length ? <div key={date} className="agenda-day">
           <h3>{days.format(new Date(`${date}T00:00:00Z`))}</h3>
-          {items.map(item => <AppointmentCard key={item.id} item={item} canManage={canManage}
+          {items.map(item => <AppointmentCard key={item.id} item={item} ledger={ledger} canManage={canManage}
             professionals={eligible(item.caseId)} mutate={mutate} request={request} />)}
         </div> : null;
       })}
@@ -127,8 +142,8 @@ export function Agenda({
   );
 }
 
-function AppointmentCard({ item, canManage, professionals, mutate, request }: {
-  item: Appointment; canManage: boolean; professionals: Professional[];
+function AppointmentCard({ item, ledger, canManage, professionals, mutate, request }: {
+  item: Appointment; ledger: boolean; canManage: boolean; professionals: Professional[];
   mutate: (route: string, input: object) => Promise<Appointment>; request: Requester;
 }) {
   const [video, setVideo] = useState(false);
@@ -144,6 +159,7 @@ function AppointmentCard({ item, canManage, professionals, mutate, request }: {
       </div>
       <p className="reference">{item.careCase.referenceCode}</p>
       <p className="muted">{tariffLabel(item.amountMinor, item.currency)} · {item.marginMinutes} min de margen</p>
+      {ledger && item.status !== "HELD" && <AppointmentBalance id={item.id} request={request} />}
       {item.holdExpiresAt && item.status === "HELD" ? <p>Vence {dateLabel(item.holdExpiresAt)}</p> : null}
       {item.previousId ? <p>Reprogramada desde una cita anterior</p> : null}
       {item.cancellationParty ? <p>Cancelación atribuida a {attributions[item.cancellationParty].toLowerCase()}.</p> : null}
@@ -190,4 +206,33 @@ function AppointmentCard({ item, canManage, professionals, mutate, request }: {
       </details> : null}
     </article>
   );
+}
+
+// Read the audited ledger projection only when an authorized operator opens the card.
+function AppointmentBalance({ request, id }: { request: Requester; id: string }) {
+  const [version, refresh] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<{ row?: Obligation; error?: string }>();
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setState(undefined);
+    request<{ obligations: Obligation[] }>("economy", undefined, controller.signal)
+      .then(data => {
+        if (controller.signal.aborted) return;
+        const row = data.obligations.find(item => item.appointmentId === id);
+        setState(row ? { row } : {});
+      }).catch(err => { if (!controller.signal.aborted) setState({ error: explain(err) }); });
+    return () => controller.abort();
+  }, [open, id, request, version]);
+  const row = state?.row;
+  return <details className="action-details" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Pago · Ver libro</summary>
+    {state?.error ? <p role="alert">{state.error}</p> : !state ? <p role="status">Consultando…</p> :
+      row ? <>
+        <p>Precio {tariffLabel(row.amountMinor, row.currency)} · Solidaridad {tariffLabel(row.solidarityMinor, row.currency)}</p>
+        <p>Aplicado neto {tariffLabel(row.appliedMinor, row.currency)} · Saldo {tariffLabel(row.dueMinor, row.currency)}</p>
+      </> : <p>Sin obligación visible en esta consulta. Revise los movimientos en Economía.</p>}
+    <button type="button" className="secondary" onClick={() => refresh(value => value + 1)}>Actualizar saldo</button>
+  </details>;
 }

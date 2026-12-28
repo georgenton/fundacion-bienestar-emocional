@@ -144,6 +144,7 @@ model Center {
   memberships CenterMembership[]
   people Person[]
   cases CareCase[]
+  inquiries BookingInquiry[]
   catalog CenterCatalog?
   services ServiceDefinition[]
   consentTemplates ConsentTemplate[]
@@ -220,6 +221,9 @@ model GlobalIdentityEvent {
 }
 
 model Person {
+  documentKey String?
+  administrativeVersion Int @default(0)
+  @@unique([centerId, documentKey])
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -1094,4 +1098,23 @@ model VideoMeeting {
   externalClosedAt DateTime? @db.Timestamptz(3)
   externalClosedById String? @db.Uuid
   appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+}
+
+model BookingInquiry {
+  centerId String @db.Uuid
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  requestId String @db.Uuid
+  fingerprint String
+  optionKey String
+  startsAt DateTime @db.Timestamptz(3)
+  modality AppointmentModality
+  quote String
+  amountMinor Int
+  documentKey String
+  email String
+  represented Boolean
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([centerId, requestId])
+  @@index([centerId, createdAt])
 }

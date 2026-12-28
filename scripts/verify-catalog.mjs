@@ -54,9 +54,11 @@ export async function verifyPublicPricing({ a, b, shared, admin, accounting, cli
   const { services: list, ...brand } = await response.json();
   assert.deepEqual(Object.keys(brand).sort(), ["color", "name"]);
   const local = before.professionals.find(person => person.id === shared.accountId);
+  const { option } = list[0].professionals[0];
+  assert.match(option, /^[a-f0-9]{64}$/);
   assert.deepEqual(list, [{
     name: input.name, durationMinutes: 40, modalities: ["ONLINE"], publicDescription: input.offer.description,
-    amountMinor: 2000, currency: "USD", professionals: [{ name: local.person.displayName, amountMinor: 1735 }],
+    amountMinor: 2000, currency: "USD", professionals: [{ name: local.person.displayName, amountMinor: 1735, option }],
   }]);
   await call(admin, b.centerId, "public/catalog/horizonte-ensayo", undefined, 404);
   await call(admin, null, "public/catalog/centro-inexistente", undefined, 404);

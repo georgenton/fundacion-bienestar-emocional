@@ -116,6 +116,7 @@ try {
   await page.getByRole("heading", { name: "Agenda", exact: true }).waitFor();
   await page.getByLabel("Profesional para la reserva").selectOption(professional.accountId);
   await page.getByLabel("Inicio de la cita").fill(`${date}T09:00`);
+  await submit(page, button(page, "Revisar disponibilidad y precio"), "agenda/appointments/quote");
   const held = await submit(page, button(page, "Crear reserva temporal"), "agenda/appointments/hold");
   assert.equal(held.startsAt, `${date}T14:00:00.000Z`);
   let card = page.locator("article[data-appointment-status='HELD']").filter({ hasText: careCase.referenceCode });
