@@ -103,10 +103,18 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await admin.getByLabel("Buscar servicio").fill("sin-coincidencias-en-el-ensayo");
   await admin.getByRole("button", { name: "Limpiar búsqueda" }).click();
   await admin.getByRole("table").waitFor();
-  if (evidence) {
-    await admin.screenshot({ path: resolve(evidence, "catalogo-listado.png"), fullPage: true,
-      mask: [admin.locator(".session"), admin.locator(".center-selector")] });
+  for (const width of [1440, 390, 320]) {
+    await capture(admin, width === 1440 ? "catalogo-listado" : "catalogo-listado-" + width, width);
+    const cells = admin.locator(".offer-list tbody td, .offer-list tbody button");
+    const labels = width === 1440 ? cells.or(admin.locator(".offer-list thead th")) : cells;
+    const split = await labels.evaluateAll(items => items.filter(item => {
+      const range = document.createRange();
+      range.selectNodeContents(item.firstChild);
+      return range.getClientRects().length > 1 || item.scrollWidth > item.clientWidth + 1;
+    }).map(item => item.textContent));
+    assert.deepEqual(split, [], "Encabezados, valores y Editar deben quedar completos a " + width + " px");
   }
+  await admin.setViewportSize({ width: 1440, height: 900 });
   await button(admin, "+ Nuevo servicio").click();
   await admin.getByLabel("Nombre del servicio").fill(name);
   await admin.getByLabel("Descripción pública").fill("Prueba");
@@ -154,6 +162,7 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   assert.equal(service.quotaPeriod, "WEEK");
   assert.equal(service.quotaCount, 2);
   assert.equal(service.tariffs.length, 1);
+  await confirmDiscard(admin, () => button(admin, "← Regresar").click(), true);
   await admin.goto(web + "/?centro=fundacion");
   await button(admin, "Casos").waitFor();
   await button(admin, "Configuración").click();
@@ -217,5 +226,117 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   assert.deepEqual((await read()).services, []);
   await page.reload();
   await page.getByText("Por ahora no hay servicios publicados.").waitFor();
+  await verifyServiceNavigation(admin, button, a, b, api, capture);
   await page.close();
+}
+
+async function verifyServiceNavigation(admin, button, a, b, api, capture) {
+  const back = button(admin, "← Regresar");
+  const save = button(admin, "Guardar servicio");
+  const cases = button(admin, "Casos");
+  const logout = button(admin, "Cerrar sesión");
+  const center = admin.getByLabel("Centro de trabajo", { exact: true });
+  const title = admin.getByLabel("Nombre del servicio");
+  const dirty = admin.getByText("Cambios sin guardar", { exact: true });
+  const saved = admin.getByText("Servicio guardado.", { exact: true });
+  const error = admin.locator(".service-definition").getByRole("alert");
+  const url = api + "/api/" + services;
+  const catalog = api + "/api/agenda/catalog";
+
+  // Block the response, not the database transaction. A failed POST is intercepted
+  // before forwarding; a failed refresh occurs after the real write.
+  for (const [path, fail] of [[url, false], [catalog, false], [url, true], [catalog, true]]) {
+    const draft = "Servicio de ensayo " + (path === url ? "A" : "B") + (fail ? " pendiente" : " actualizado");
+    await title.fill(draft);
+    const held = Promise.withResolvers();
+    const pending = admin.waitForRequest(path);
+    const resume = Promise.withResolvers();
+    await admin.route(path, async route => {
+      const response = fail ? null : await route.fetch();
+      held.resolve(response?.status());
+      await resume.promise;
+      if (fail) await route.fulfill({ status: 503, json: { code: "REQUEST_FAILED" } });
+      else await route.fulfill({ response });
+    }, { times: 1 });
+    await save.click();
+    try {
+      await pending;
+      assert.equal(await held.promise, fail ? undefined : path === url ? 201 : 200);
+      const record = await admin.request.get(catalog, { headers: { "X-FBE-Center": a.centerId } });
+      assert.equal(record.status(), 200);
+      assert.equal((await record.json()).services.some(item => item.name === draft), !fail || path === catalog);
+      assert(await back.isDisabled());
+      await cases.click();
+      await center.selectOption(b.centerId);
+      await logout.click();
+      assert.equal(await center.inputValue(), a.centerId);
+      assert.equal(await title.inputValue(), draft);
+      assert(await admin.getByText(/Espere para salir del editor/).isVisible());
+      if (path === url && !fail) await capture(admin, "catalogo-guardando", 1440);
+    } finally {
+      resume.resolve();
+    }
+    await (fail ? error : saved).waitFor();
+    assert.equal(await title.inputValue(), draft);
+    assert.equal(await dirty.isVisible(), fail);
+    assert.equal(await saved.isVisible(), !fail);
+    assert(await back.isEnabled());
+  }
+  // Retry in the same editor after a failed refresh, then leave without a prompt.
+  await save.click();
+  await saved.waitFor();
+  assert.equal(await admin.locator("#offer-heading").innerText(), await title.inputValue());
+  await back.click();
+  await admin.getByLabel("Buscar servicio").fill("");
+  await button(admin, "Editar " + a.service.name).click();
+  await title.fill("Borrador de otro servicio");
+  await confirmDiscard(admin, () => back.click(), true);
+  await button(admin, "+ Nuevo servicio").click();
+  assert.equal(await title.inputValue(), "");
+  await back.click();
+  await button(admin, "Editar Servicio de ensayo B pendiente").click();
+  const price = admin.getByLabel("Precio por sesión (USD)");
+  const custom = admin.locator('input[name^="price-"]').first();
+  const quota = admin.getByLabel("Cantidad de citas");
+  const team = admin.locator('input[name="team"]:checked');
+  await title.fill("Borrador que debe conservarse");
+  await price.fill("45.35");
+  await custom.fill("28.35");
+  await button(admin, "Aumentar cantidad").click();
+  const values = () => Promise.all([title.inputValue(), price.inputValue(), custom.inputValue(), quota.inputValue(),
+    team.evaluateAll(inputs => inputs.map(input => input.value))]);
+  const original = await values();
+  assert.equal(original[4].length, 2);
+  for (const action of [() => cases.click(), () => center.selectOption(b.centerId), () => logout.click(), () => back.click()]) {
+    await confirmDiscard(admin, action, false);
+    assert.deepEqual(await values(), original);
+    assert.equal(await center.inputValue(), a.centerId);
+    assert(await dirty.isVisible());
+  }
+  await confirmDiscard(admin, () => cases.click(), true);
+  await button(admin, "Configuración").click();
+  await button(admin, "Editar Servicio de ensayo B pendiente").click();
+  assert.equal(await title.inputValue(), "Servicio de ensayo B pendiente");
+  await title.fill("Descartar antes del cambio de centro");
+  await confirmDiscard(admin, () => center.selectOption(b.centerId), true);
+  await button(admin, "Casos").waitFor();
+  assert.equal(await center.inputValue(), b.centerId);
+  await button(admin, "Configuración").click();
+  await admin.getByRole("heading", { name: "Servicios", exact: true }).waitFor();
+  assert.equal(await title.count(), 0);
+  assert.equal(await admin.getByText("Servicio de ensayo B pendiente").count(), 0);
+  await button(admin, "Editar " + b.service.name).click();
+  await title.fill("Descartar antes de salir");
+  await confirmDiscard(admin, () => logout.click(), true);
+  await button(admin, "Iniciar sesión").waitFor();
+}
+
+async function confirmDiscard(page, action, discard) {
+  const confirm = page.waitForEvent("dialog").then(async dialog => {
+    assert.equal(dialog.type(), "confirm");
+    assert.match(dialog.message(), /descartar/i);
+    if (discard) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await Promise.all([confirm, action()]);
 }

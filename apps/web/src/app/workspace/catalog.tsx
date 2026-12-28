@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { Navigate } from "./journey/consultation";
 import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog, type Service } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
 
@@ -140,7 +141,8 @@ function PatientQuota({ service, changed }: { service: Service | undefined; chan
   </fieldset>;
 }
 
-export function CatalogPane({ request, catalog, reload, slug, administrator }: {
+export function CatalogPane({ request, catalog, reload, slug, administrator, guard }: {
+  guard: RefObject<Navigate | null>;
   slug: string; administrator: boolean; request: Requester; catalog: Catalog; reload: () => Promise<void> }) {
   const creationKey = useRef("");
   const [saved, setSaved] = useState("");
@@ -152,14 +154,30 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
   const [base, setBase] = useState("");
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
+
+  function canLeave() {
+    return !saving && (!dirty || window.confirm("¿Descartar los cambios de este servicio?"));
+  }
+
+  useImperativeHandle(guard, () => next => {
+    if (canLeave()) next();
+  });
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, saving]);
+
   function markDirty() {
     setDirty(true);
     setSaved("");
   }
 
   function openEditor(id: string) {
-    if (dirty && !window.confirm("Tiene cambios sin guardar. ¿Desea descartarlos?")) return;
+    if (!canLeave()) return;
     setBase(dollars(catalog.services.find(item => item.id === id)?.currentPrice));
     setServiceId(id);
     setEditing(true);
@@ -189,8 +207,8 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
 
         </div>
         {editing && <div className="service-editor" onChange={markDirty}>
-          <button type="button" className="secondary" onClick={() => {
-            if (dirty && !window.confirm("¿Descartar los cambios de este servicio?")) return;
+          <button type="button" className="secondary" disabled={saving} onClick={() => {
+            if (!canLeave()) return;
             setEditing(false);
             requestAnimationFrame(() => document.getElementById("search-service")?.focus());
             setDirty(false);
@@ -200,7 +218,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
           <p className="eyebrow">Servicios › {service ? "Editar" : "Nuevo servicio"}</p>
           <h3 id="offer-heading" tabIndex={-1}>{service?.name ?? "Nuevo servicio"}</h3>
           {saved && <p role="status" className="status">{saved}</p>}
-          {dirty && <p role="status">Cambios sin guardar</p>}
+          {saving ? <p role="status">Guardando servicio… Espere para salir del editor.</p> : dirty && <p role="status">Cambios sin guardar</p>}
         {service && !administrator && (service.published || service.quotaPeriod || service.professionals.some(link => link.priceMinor !== null)) ? <p role="alert">Administración gestiona servicios públicos, límites y precios individuales.</p> :
         <SubmitForm key={formRevision} label="Guardar servicio" className="action-form service-definition" submit={async (data) => {
           setSaved("");
@@ -208,15 +226,21 @@ export function CatalogPane({ request, catalog, reload, slug, administrator }: {
           const team = data.getAll("team").map(id => ({
             professionalId: id, priceMinor: cents(field(data, `price-${id}`)),
           }));
-          const result = await request<{ id: string }>("agenda/catalog/services", {
-            ...(service ? { id: service.id } : { creationKey: creationKey.current }), name: field(data, "name"),
-            enabled: data.has("enabled"), modalities: data.getAll("modalities"),
-            durationMinutes: Number(data.get("duration")), marginMinutes: Number(data.get("margin")),
-            offer: { published: data.has("publish"), description: field(data, "description"),
-              team, amountMinor: cents(field(data, "base")),
-              quota: field(data, "period") ? { period: field(data, "period"), count: Number(data.get("quantity")) } : null },
-          });
-          await reload();
+          setSaving(true);
+          let result;
+          try {
+            result = await request<{ id: string }>("agenda/catalog/services", {
+              ...(service ? { id: service.id } : { creationKey: creationKey.current }), name: field(data, "name"),
+              enabled: data.has("enabled"), modalities: data.getAll("modalities"),
+              durationMinutes: Number(data.get("duration")), marginMinutes: Number(data.get("margin")),
+              offer: { published: data.has("publish"), description: field(data, "description"),
+                team, amountMinor: cents(field(data, "base")),
+                quota: field(data, "period") ? { period: field(data, "period"), count: Number(data.get("quantity")) } : null },
+            });
+            await reload();
+          } finally {
+            setSaving(false);
+          }
           setDirty(false);
           setFormRevision(value => value + 1);
           setServiceId(result.id);

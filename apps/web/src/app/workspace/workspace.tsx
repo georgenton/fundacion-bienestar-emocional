@@ -184,7 +184,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
       {pane === "catalog" && canConfigure && (loaded
-        ? <CatalogPane slug={center.slug} administrator={scope.roleCodes.includes("OPERATIONS_ADMIN")}
+        ? <CatalogPane guard={guard} slug={center.slug} administrator={scope.roleCodes.includes("OPERATIONS_ADMIN")}
             request={request} catalog={catalog} reload={reloadCatalog} />
         : message ? <button type="button" onClick={() => {
             setMessage("");
