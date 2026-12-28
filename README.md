@@ -116,6 +116,8 @@ El copiloto dispone de cuatro tareas deterministas que operan sobre un fragmento
 
 El [cierre del 30 de noviembre](docs/21_cierre_verificacion_staging.md) promueve y verifica en staging las correcciones del bloque 4. Restaura en aislamiento una copia operativa descargada de R2, ejecuta los ejercicios operativos y corrige que una cuenta desactivada pudiera abrir una sesión nueva del proveedor. La [matriz de salida](docs/22_matriz_salida_piloto.md) deja preparada la revisión con David: recorrido, criterios, responsables por función y decisiones pendientes. Los [guiones](docs/23_guiones_video_y_operacion.md) cubren el ensayo real de video, todavía sin cuentas autorizadas, y la respuesta operativa. **El piloto no está abierto**: falta la aceptación institucional.
 
+Consulte la [guía de servicios y catálogo público](docs/30_catalogo_publico.md) y la [matriz de 40 recorridos](docs/paridad-40.csv) para reproducir la entrega de paridad.
+
 ## Documentación
 
 | Archivo | Uso |
