@@ -94,6 +94,40 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await admin.goto(web + "/?centro=fundacion");
   await button(admin, "Configuración").click();
   await admin.getByRole("heading", { name: "Servicios", exact: true }).waitFor();
+  const frame = admin.locator(".admin-frame");
+  const menu = admin.getByRole("navigation", { name: "Módulos", exact: true });
+  const servicesEntry = button(admin, "Servicios");
+  assert.equal(await menu.locator(".group-toggle").count(), 6);
+  assert.equal(await servicesEntry.getAttribute("aria-current"), "page");
+  await button(admin, "Contraer menú").click();
+  assert.equal(await menu.locator("img").getAttribute("src"), "/fundacion/colibri.png");
+  await button(admin, "Expandir menú").click();
+  await button(admin, "Sección Clínica").click();
+  assert(await servicesEntry.isHidden());
+  await button(admin, "Sección Clínica").click();
+  await servicesEntry.focus();
+  await admin.keyboard.press("Enter");
+  await admin.evaluate(() => document.fonts.ready);
+  assert(await menu.locator("img").evaluate(img => img.naturalWidth > 0));
+  assert(await frame.evaluate(el => document.fonts.check("16px " + getComputedStyle(el).fontFamily)));
+  for (const [theme, width] of [["Institucional", 1440], ["Concentración", 390], ["Energía", 320]]) {
+    const option = button(admin, theme);
+    await option.click();
+    assert.equal(await option.getAttribute("aria-pressed"), "true");
+    await capture(admin, "b1-servicios-" + width, width);
+    assert(await frame.evaluate(el => el.dataset.theme && getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)"));
+    if (width < 920) {
+      await button(admin, "Menú").click();
+      assert.equal(await menu.getByText("Consultorios").count(), 1);
+      await capture(admin, "b1-menu-" + width, width);
+      await button(admin, "Ocultar menú").click();
+    }
+  }
+  await button(admin, "Institucional").click();
+  await admin.setViewportSize({ width: 1440, height: 900 });
+  await button(admin, "Horario laboral").click();
+  await admin.locator("#professional-hours:focus").waitFor();
+  await servicesEntry.click();
   await button(admin, "Publicar catálogo").click();
   await button(admin, "Retirar catálogo").waitFor();
   await button(page, "Reintentar").click();
@@ -193,6 +227,7 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
       mask: tab === admin ? [tab.locator(".session"), tab.locator(".center-selector")] : [] });
   }
   await capture(admin, "catalogo-editor", 1440);
+  await capture(admin, "b1-editor-320", 320);
   await capture(admin, "catalogo-editor-movil", 390);
   await admin.setViewportSize({ width: 1440, height: 900 });
   await page.reload();
@@ -267,6 +302,7 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
       assert.equal((await record.json()).services.some(item => item.name === draft), !fail || path === catalog);
       assert(await back.isDisabled());
       await cases.click();
+      await button(admin, "Agenda").click();
       await center.selectOption(b.centerId);
       await logout.click();
       assert.equal(await center.inputValue(), a.centerId);

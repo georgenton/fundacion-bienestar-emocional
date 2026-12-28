@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, dateLabel, explain, modalities, type CaseSummary, type Catalog } from "../../lib/operations";
+import { AdminShell } from "./admin-shell";
 import { Agenda } from "./agenda";
 import { CatalogPane } from "./catalog";
 import type { Requester } from "./common";
@@ -212,14 +213,16 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     {pane === "journey" ? content : <div className="workspace journey-existing">{content}</div>}
   </JourneyShell>;
 
-  return <>{sessionHeader}<div className="workspace">
-    {selector}
-    <nav aria-label="Módulos" className="workspace-nav">
-      {links.map(([id, label]) => <button key={id} type="button" aria-current={pane === id ? "page" : undefined}
-          className={pane === id ? "" : "secondary"} onClick={() => { if (pane !== id) navigate(() => void selectPane(id)); }}>{label}</button>)}
-    </nav>
+  return <AdminShell name={name} brand={brand} foundation={center.slug === "fundacion"} accountId={scope.accountId}
+    links={links} pane={pane} selector={selector} publicSlug={catalog.published ? center.slug : undefined}
+    signOut={() => navigate(signOut)} select={id => {
+      const target = links.find(([key]) => key === (id === "hours" ? "catalog" : id));
+      if (!target) return;
+      if (target[0] !== pane) navigate(() => void selectPane(target[0]));
+      if (id === "hours") requestAnimationFrame(() => document.getElementById("professional-hours")?.focus());
+    }}>
     {content}
-  </div></>;
+  </AdminShell>;
 }
 
 type CaseOverview = CaseSummary & { openedAt: string; service: { name: string } | null };
