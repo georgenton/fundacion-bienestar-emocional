@@ -16,7 +16,7 @@ const icons: Record<string, string> = {
   arrow: "m15 18-6-6 6-6",
 };
 
-function Icon({ name }: { name: string }) {
+export function Icon({ name }: { name: string }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
     strokeLinecap="round" strokeLinejoin="round"><path d={icons[name] ?? icons.clinical} /></svg>;
 }

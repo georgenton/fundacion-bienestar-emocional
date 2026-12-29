@@ -315,7 +315,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
       </section>
 
       <section className="panel">
-        <div className="section-heading"><h2>Disponibilidad</h2><small>America/Guayaquil</small></div>
+        <div className="section-heading"><h2 id="professional-hours" tabIndex={-1}>Disponibilidad</h2><small>America/Guayaquil</small></div>
         <label>Profesional para configurar<select value={professionalId} onChange={event => {
           setProfessionalId(event.target.value);
           setConflicts(undefined);

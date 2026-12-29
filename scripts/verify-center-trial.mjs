@@ -569,6 +569,9 @@ try {
   }
 } catch (error) {
   console.error(`Falló el ensayo de centros en ${phase}: ${error.name}.`);
+  // Keep evidence actionable without printing payloads, names, logs or secrets.
+  const testLocation = error.stack?.match(/verify-[a-z0-9-]+\.mjs:\d+:\d+/)?.[0];
+  if (testLocation) console.error(testLocation);
   if (process.env.FBE_CENTER_DEBUG === "true") console.error(error);
   process.exitCode = 1;
 } finally {
