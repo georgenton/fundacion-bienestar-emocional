@@ -133,8 +133,10 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
           }), <label>Archivo .txt UTF-8 de hasta 16 KiB<input name="file" type="file" required accept=".txt,text/plain" /></label>)}
         </details>}
         {verify && !row.verifiedAt && !row.rejectedAt && row.kind === "PAYMENT" &&
-          form("Rechazar transferencia", () => void perform("REJECT_TRANSFER", { receiptId: row.id }),
+          <details><summary>Revisar rechazo de transferencia</summary>
+          {form("Rechazar transferencia", () => void perform("REJECT_TRANSFER", { receiptId: row.id }),
             <label><input type="checkbox" required />Validé el motivo de rechazo.</label>)}
+          </details>}
         {verify && !row.rejectedAt && !row.verifiedAt && form("Verificar referencia", () => void perform("VERIFY", { receiptId: row.id, confirmed: true }),
           <label className="check"><input type="checkbox" required />Revisé la referencia y la evidencia disponible en la simulación.</label>)}
         {row.verifiedAt && <button type="button" className="secondary" onClick={() =>

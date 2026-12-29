@@ -98,7 +98,7 @@ try {
 
   phase = "declarar pago y descargar comprobante privado";
   const ref = `SYN-BROWSER-${mark}`;
-  await patientModule(patient, "Cobros");
+  await patientModule(patient, "Economía");
   const debt = patient.locator("article").filter({ hasText: service.name });
   await debt.getByText(/Saldo/).waitFor();
   await expand(patient, "Declarar pago sintético");
@@ -127,7 +127,7 @@ try {
   await scoped.getByLabel("Importe en centavos USD").fill("2500");
   await submit(finance, scoped, "Aplicar pago", "economy/commands");
   await patientModule(patient, "Agenda");
-  await patientModule(patient, "Cobros");
+  await patientModule(patient, "Economía");
   await debt.getByText(/Saldo.*15[,.]00/).waitFor();
 
   phase = "consultar liquidación profesional";
@@ -145,7 +145,7 @@ try {
   const { id: settlementId } = await command(finance, "SETTLEMENT", { professionalId: proId, basisPoints: 5000 });
   await command(finance, "SETTLEMENT_APPROVE", { settlementId });
   await command(finance, "SETTLEMENT_EXECUTE", { settlementId });
-  await button(professional, "Cobros").click();
+  await button(professional, "Economía").click();
   await professional.getByRole("heading", { name: /10[,.]00.*Ejecución simulada/ }).waitFor();
 
   phase = "enlace administrado y revocación local del turno";
