@@ -29,7 +29,7 @@ function parseOffer(value: unknown) {
     return { professionalId: uuid(member.professionalId), priceMinor };
   });
   if (new Set(team.map(member => member.professionalId)).size !== team.length) invalid();
-  if (published && (!team.length || !amountMinor || team.some(member => member.priceMinor === 0))) invalid("PUBLICATION_INVALID");
+  if (published && (!team.length || amountMinor === null)) invalid("PUBLICATION_INVALID");
   return { published, description, amountMinor, team, quotaPeriod, quotaCount };
 }
 

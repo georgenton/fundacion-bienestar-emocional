@@ -1,9 +1,9 @@
 import { revisionWrite } from "../agenda/revision-write.js";
-import { optionKey } from "../agenda/public-slots.js";
+import { optionKey, publicSlots } from "../agenda/public-slots.js";
 import { randomUUID } from "node:crypto";
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeRole, caseActions, capabilities, localName, localPerson, type ActorContext } from "@fbe/access-policy";
-import { AppointmentModality, centerPrisma as prisma } from "@fbe/database";
+import { activePeriod, activeRole, caseActions, capabilities, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { centerTrialEnabled, AppointmentModality, centerPrisma as prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
 import { choice, documentKey, instant, integer, invalid, object, syntheticEmail, text, uuid } from "./input.js";
@@ -138,15 +138,77 @@ export class PeopleCasesService {
       const rows = await db.bookingInquiry.findMany({
         where: { centerId: actor.centerId }, orderBy: { createdAt: "desc" }, take: 50,
         select: { requestId: true, documentKey: true, email: true, represented: true, amountMinor: true,
-          modality: true, startsAt: true, optionKey: true },
+          modality: true, startsAt: true, optionKey: true, review: { select: { patientId: true, caseId: true, appointment: { select: { id: true, version: true, holdExpiresAt: true, status: true, amountMinor: true, startsAt: true } } } } },
       });
       await this.policy.recordOperation(db, actor, capability, "INQUIRY_LIST", "Person", undefined, { resultCount: rows.length });
       const options = await db.serviceProfessional.findMany({
         where: { service: { centerId: actor.centerId } },
         select: { serviceId: true, professionalId: true, service: { select: { name: true } } },
       });
-      const labels = new Map(options.map(option => [optionKey(actor.centerId, option.serviceId, option.professionalId), option.service.name]));
-      return rows.map(({ optionKey, ...row }) => ({ ...row, service: labels.get(optionKey) ?? "Oferta retirada" }));
+      const labels = new Map(options.map(option => [optionKey(actor.centerId, option.serviceId, option.professionalId), option]));
+      return rows.map(({ optionKey, ...row }) => {
+        const option = labels.get(optionKey);
+        return { ...row, service: option?.service.name ?? "Oferta retirada", serviceId: option?.serviceId, professionalId: option?.professionalId };
+      });
+    });
+  }
+
+
+  async review(actor: ActorContext, inquiryId: string, body: unknown) {
+    const capability = capabilities.personManage;
+    await this.policy.requireCapability(actor, capability, "Person");
+    const input = object(body);
+    const archive = choice(input.decision, ["ARCHIVE", "LINK"]) === "ARCHIVE";
+    const link = archive ? null : {
+      patientId: uuid(input.patientId), payerId: uuid(input.payerId), applicantId: uuid(input.applicantId),
+      caseId: uuid(input.caseId), identityVerified: input.identityVerified === true,
+      representationVerified: input.representationVerified === true, payerVerified: input.payerVerified === true,
+    };
+    return agendaTransaction(async (db, now) => {
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      if (link) await this.policy.requireCurrentCapability(db, actor, capabilities.caseManage, now);
+      const centerId = actor.centerId;
+      if (!centerTrialEnabled()) invalid();
+      return revisionWrite(db, actor, "INQUIRY_REVIEW", uuid(input.requestId), { inquiryId, link }, async () => {
+        const inquiry = await db.bookingInquiry.findFirst({ where: { requestId: inquiryId, centerId } });
+        if (!inquiry) throw personNotAvailable();
+        const prior = await db.bookingReview.findFirst({ where: { centerId, inquiryId } });
+        if (prior) throw new ConflictException({ code: "INQUIRY_ALREADY_REVIEWED" });
+        if (link) {
+          const { patientId, payerId, applicantId, caseId } = link;
+          if (!link.identityVerified || !link.payerVerified || (inquiry.represented
+            ? !link.representationVerified || patientId === applicantId : patientId !== applicantId)) invalid("IDENTITY_REVIEW_REQUIRED");
+          const ids = [...new Set([patientId, applicantId, payerId])];
+          const persons = await db.person.findMany({ where: { centerId, id: { in: ids }, archivedAt: null, synthetic: true },
+            select: { id: true, documentKey: true } });
+          if (persons.length !== ids.length || persons.find(p => p.id === patientId)?.documentKey !== inquiry.documentKey) {
+            invalid("IDENTITY_REVIEW_REQUIRED");
+          }
+          const record = await db.careCase.findFirst({ where: { id: caseId, centerId, synthetic: true, status: "OPEN",
+            modality: inquiry.modality, participants: { some: { kind: "PATIENT", personId: patientId, ...activePeriod(now) } } },
+            select: { service: { select: { professionals: { where: { enabled: true }, select: { serviceId: true, professionalId: true } } } } } });
+          if (!record?.service?.professionals.some(row => optionKey(centerId, row.serviceId, row.professionalId) === inquiry.optionKey)) {
+            invalid("INQUIRY_CASE_REQUIRED");
+          }
+        }
+        await db.bookingReview.create({ data: { centerId, inquiryId, reviewerId: actor.accountId, reviewedAt: now,
+          ...(link && { patientId: link.patientId, payerId: link.payerId, applicantId: link.applicantId, caseId: link.caseId }) } });
+        await this.policy.recordOperation(db, actor, capability, archive ? "INQUIRY_ARCHIVED" : "INQUIRY_LINKED", "BookingInquiry", inquiryId);
+        return { inquiryId, status: archive ? "ARCHIVED" : "LINKED" };
+      });
+    });
+  }
+
+  async alternatives(actor: ActorContext, requestId: string, date: unknown) {
+    const capability = capabilities.agendaManage;
+    await this.policy.requireCapability(actor, capability, "Appointment");
+    return agendaTransaction(async (db, now) => {
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      const row = await db.bookingInquiry.findFirst({ where: { requestId, review: { caseId: { not: null }, appointmentId: null } } });
+      if (!row) throw personNotAvailable();
+      const result = await publicSlots(db, actor.centerId, { date, option: row.optionKey, modality: row.modality }, now);
+      await this.policy.recordOperation(db, actor, capability, "INQUIRY_ALTERNATIVES", "BookingInquiry", requestId);
+      return result;
     });
   }
 
@@ -170,7 +232,7 @@ export class PeopleCasesService {
       const careCase = await db.careCase.create({
         data: {
           referenceCode: `SYN-${randomUUID().toUpperCase()}`, synthetic: true, openedAt: now, serviceId, modality,
-          participants: { create: { personId, kind: "PATIENT", portalAccess: true, startsAt: now } },
+          participants: { create: { personId, kind: "PATIENT", portalAccess: input.administrativeOnly !== true, startsAt: now } },
         },
         select: { id: true, referenceCode: true, status: true, serviceId: true, modality: true },
       });

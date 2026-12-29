@@ -1,5 +1,6 @@
-import { optionKey, quoteVersion } from "./public-slots.js";
-import { checkCapacity, professionalEligibility } from "./availability.js";
+import { publicSlots, optionKey, quoteVersion } from "./public-slots.js";
+import { balance } from "../economy/ledger.js";
+import { civilDate, checkCapacity, professionalEligibility } from "./availability.js";
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
@@ -170,13 +171,34 @@ export class AppointmentsService {
     const caseId = uuid(input.caseId);
     const professionalId = uuid(input.professionalId);
     const startsAt = instant(input.startsAt);
+    const inquiryId = input.inquiryId === undefined ? null : uuid(input.inquiryId);
     const accepted = input.quote === undefined ? null : text(input.quote, 64, 64);
     return this.mutate(actor, input.requestId, "APPOINTMENT_HOLD", {
       caseId, professionalId, startsAt, ...(accepted ? { quote: accepted } : {}),
+      ...(inquiryId ? { inquiryId, acceptedByApplicant: input.acceptedByApplicant === true } : {}),
     }, async (db, now) => {
         const { service, modality, slot, tariff, room, price } = await this.prepare(db, now, caseId, professionalId, startsAt);
         if (accepted && accepted !== price.quote) conflict("SERVICE_QUOTE_CHANGED");
-        return db.appointment.create({
+        if (inquiryId) {
+          await this.policy.requireCurrentCapability(db, actor, capabilities.personManage, now);
+          const inquiry = await db.bookingInquiry.findFirst({
+            where: { requestId: inquiryId, centerId: actor.centerId }, include: { review: true },
+          });
+          const review = inquiry?.review;
+          if (!inquiry || !review || review.caseId !== caseId || review.appointmentId ||
+              inquiry.optionKey !== optionKey(actor.centerId, service.id, professionalId) || inquiry.modality !== modality ||
+              !accepted || input.acceptedByApplicant !== true) conflict("INQUIRY_REVIEW_REQUIRED");
+          const persons = await db.person.findMany({ where: { synthetic: true, archivedAt: null,
+            id: { in: [review.patientId!, review.applicantId!, review.payerId!] } } });
+          if (persons.length !== new Set([review.patientId, review.applicantId, review.payerId]).size ||
+              persons.find(p => p.id === review.patientId)?.documentKey !== inquiry.documentKey ||
+              !await db.caseParticipant.count({ where: { caseId, personId: review.patientId!, kind: "PATIENT",
+                ...activePeriod(now) } })) conflict("IDENTITY_REVIEW_REQUIRED");
+          const options = await publicSlots(db, actor.centerId, { option: inquiry.optionKey,
+            date: civilDate(startsAt), modality }, now);
+          if (!options.some(o => o.quote === accepted)) conflict("INQUIRY_SLOT_CHANGED");
+        }
+        const held = await db.appointment.create({
           data: {
             ...slot, room, roomCenterId: room ? currentCenter() : null, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
             durationMinutes: service.durationMinutes, marginMinutes: service.marginMinutes,
@@ -185,17 +207,37 @@ export class AppointmentsService {
           },
           select: appointmentFields(),
         });
+        if (inquiryId) {
+          await db.bookingReview.update({ where: { centerId_inquiryId: { centerId: actor.centerId, inquiryId } },
+            data: { appointmentId: held.id, acceptedAt: now, acceptedQuote: accepted } });
+          if (held.amountMinor > 0) {
+            await this.policy.requireCurrentCapability(db, actor, capabilities.financeRegister, now);
+            await db.obligation.create({ data: {
+              appointmentId: held.id, amountMinor: held.amountMinor, currency: held.currency,
+            } });
+          }
+          await this.policy.recordOperation(db, actor, capability, "INQUIRY_QUOTE_ACCEPTED", "BookingInquiry", inquiryId);
+        }
+        return held;
       });
   }
 
   confirm(actor: ActorContext, id: string, body: unknown) {
     const input = object(body);
     const version = integer(input.version, 1, 2_147_483_646);
-    return this.mutate(actor, input.requestId, "APPOINTMENT_CONFIRM", { id, version }, async (db, now) => {
+    return this.mutate(actor, input.requestId, "APPOINTMENT_CONFIRM", { id, version, ...(input.freeApproved === true ? { freeApproved: true } : {}) }, async (db, now) => {
       const appointment = await this.current(db, id, version);
       if (appointment.status !== "HELD") conflict("APPOINTMENT_NOT_HELD");
       if (appointment.createdByAccountId !== actor.accountId) conflict("HOLD_OWNER_REQUIRED");
       if (!appointment.holdExpiresAt || appointment.holdExpiresAt <= now) conflict("HOLD_EXPIRED");
+      if (await db.bookingReview.findUnique({ where: { appointmentId: id } })) {
+        if (appointment.amountMinor === 0) {
+          if (input.freeApproved !== true) conflict("FREE_REVIEW_REQUIRED");
+        } else {
+          const due = await db.obligation.findUniqueOrThrow({ where: { appointmentId: id } });
+          if ((await balance(db, due.id)).dueMinor !== 0) conflict("INQUIRY_BALANCE_DUE");
+        }
+      }
       requireFuture(appointment.startsAt, now);
       await this.requireCase(db, appointment.caseId, appointment);
       await this.requireAvailable(db, now, appointment.caseId, appointment.serviceId, appointment, id);

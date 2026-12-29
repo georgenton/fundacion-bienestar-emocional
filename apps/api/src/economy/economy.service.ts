@@ -7,11 +7,13 @@ import { agendaTransaction } from "../agenda/agenda-transaction.js";
 import { audited, audit, conflict, unavailable } from "../clinical/clinical-access.js";
 import { decodeTextFile, discardPrivate, readPrivate, requireAttachmentCapacity, sha256, storePrivate } from "../clinical/private-files.js";
 import { choice, integer, invalid, object, text, uuid, type Input } from "../operations/input.js";
+import { applyAvailable, checkout, trialAdapter } from "./checkout.js";
 import { balance, bookingRoot, currentBooking, funds, maxMinor, scaledMinor, usd } from "./ledger.js";
 
 const { financeRegister: register, financeVerify: verify, financeApprove: approve, financeExecute: execute } = capabilities;
 
 const permissions = {
+  TRIAL_START: register, TRIAL_NOTIFY: verify, TRIAL_QUERY: verify, REJECT_TRANSFER: verify,
   OBLIGATION: register, DECLARE: register, VERIFY: verify, APPLY: verify,
   SOLIDARITY: register, SOLIDARITY_APPROVE: approve, REFUND: verify,
   REFUND_APPROVE: approve, REFUND_REJECT: approve, REFUND_EXECUTE: execute,
@@ -48,6 +50,14 @@ async function auditedFinance<T>(actor: ActorContext, action: string, resourceTy
   }
 }
 
+async function scopedPayer(db: Prisma.TransactionClient, actor: ActorContext, now: Date, obligationId: string) {
+  if (!actor.roleCodes.includes("PATIENT") ||
+      !await db.userAccount.findFirst({ where: { id: actor.accountId, ...activeAccount("PATIENT", now) } })) return false;
+  return !!await db.obligation.findFirst({ where: { id: obligationId, appointment: {
+    review: { payerId: actor.personId }, careCase: { synthetic: true },
+  } }, select: { id: true } });
+}
+
 @Injectable()
 export class EconomyService {
   constructor(private readonly policy: AccessPolicyService) {}
@@ -81,15 +91,32 @@ export class EconomyService {
       for (const { id, appointmentId, appointment } of obligations) {
         if (!staff && !await portalPatient(db, actor, appointment.caseId, now)) continue;
         const leaf = await currentBooking(db, appointmentId);
-        rows.push({ id, appointmentId: leaf.id, startsAt: leaf.startsAt, referenceCode: appointment.careCase.referenceCode,
+        const target = await checkout(db, id, now);
+        rows.push({ id, ...(target && { status: target.status, live: target.live, holdExpiresAt: target.holdExpiresAt,
+          ...(staff && { payerId: target.payerId, attempts: await db.trialPayment.findMany({
+            where: { obligationId: id }, orderBy: { createdAt: "desc" },
+          }) }) }), appointmentId: leaf.id, startsAt: leaf.startsAt, referenceCode: appointment.careCase.referenceCode,
           serviceName: appointment.serviceName, ...await balance(db, id) });
       }
 
       const visibleObligations = new Set(rows.map(row => row.id));
+      // A separate payer receives no case, service, attendance, booking or patient identifier.
+      const charges = [];
+      if (!staff && patient) {
+        const scoped = await db.obligation.findMany({ where: {
+          appointment: { review: { payerId: actor.personId } }, id: { notIn: rows.map(item => item.id) },
+        }, orderBy: { createdAt: "desc" }, take: 100, select: { id: true } });
+        for (const { id } of scoped) {
+          if (!await scopedPayer(db, actor, now, id)) continue;
+          const target = await checkout(db, id, now);
+          charges.push({ id, live: !!target?.live, ...await balance(db, id) });
+          visibleObligations.add(id);
+        }
+      }
       const receiptRecords = staff || patient ? await db.moneyReceipt.findMany({
-        where: staff ? {} : { payerId: actor.personId, obligationId: { in: rows.map(row => row.id) } },
+        where: staff ? {} : { payerId: actor.personId, obligationId: { in: [...visibleObligations] } },
         select: {
-          id: true, obligationId: true, kind: true, amountMinor: true, currency: true, reference: true, verifiedAt: true,
+          id: true, obligationId: true, kind: true, amountMinor: true, currency: true, reference: true, verifiedAt: true, rejectedAt: true,
           attachments: { select: { id: true, title: true } },
           refunds: { where: { stage: "SIMULATED" }, select: { amountMinor: true } },
           applications: { select: { id: true, obligationId: true, amountMinor: true,
@@ -116,7 +143,7 @@ export class EconomyService {
         orderBy: { createdAt: "desc" }, take: 100,
       }) : [];
       await financeAccessEvent(db, actor, "FINANCE_OVERVIEW", "FinancialOverview", null, "ALLOWED");
-      return { obligations: rows, receipts, settlements,
+      return { obligations: rows, charges, receipts, settlements,
         awards: staff ? await db.solidarityAward.findMany({ take: 100, orderBy: { createdAt: "desc" } }) : [],
         refunds: staff ? await db.paymentRefund.findMany({ take: 100, orderBy: { createdAt: "desc" } }) : [],
         people: staff ? await db.person.findMany({ where: { synthetic: true, archivedAt: null },
@@ -137,7 +164,8 @@ export class EconomyService {
     return auditedFinance(actor, `FINANCE_${action}`, "FinanceCommand", key, () => agendaTransaction(async (db, now) => {
       if (patientDeclaration) {
         if (input.kind !== "PAYMENT" || input.payerId !== undefined ||
-            !await portalPatient(db, actor, await this.caseFor(db, uuid(input.obligationId)), now)) unavailable();
+            (!await scopedPayer(db, actor, now, uuid(input.obligationId)) &&
+              !await portalPatient(db, actor, await this.caseFor(db, uuid(input.obligationId)), now))) unavailable();
       } else {
         await this.policy.requireCurrentCapability(db, actor, permissions[action], now);
       }
@@ -155,9 +183,21 @@ export class EconomyService {
     }));
   }
 
-  private async applyCommand(db: Prisma.TransactionClient, { accountId, personId }: ActorContext, now: Date,
+  private async applyCommand(db: Prisma.TransactionClient, actor: ActorContext, now: Date,
     action: Action, input: Input, patient: boolean): Promise<string> {
+    const { accountId, personId } = actor;
     switch (action) {
+      case "TRIAL_START":
+      case "TRIAL_QUERY":
+      case "TRIAL_NOTIFY":
+        return trialAdapter(db, now, actor, action, input);
+      case "REJECT_TRANSFER": {
+        const id = uuid(input.receiptId);
+        const result = await db.moneyReceipt.updateMany({ where: { id, kind: "PAYMENT", verifiedAt: null, rejectedAt: null },
+          data: { rejectedAt: now } });
+        if (result.count !== 1) conflict("FINANCIAL_STATE_CHANGED");
+        return id;
+      }
       case "OBLIGATION": {
         const rootId = await bookingRoot(db, uuid(input.appointmentId));
         const root = await db.appointment.findFirst({ where: { id: rootId, careCase: { synthetic: true },
@@ -177,6 +217,12 @@ export class EconomyService {
         const reference = text(input.reference, 5, 48).toUpperCase();
         if (!/^SYN-[A-Z0-9-]+$/.test(reference)) invalid("SYNTHETIC_REFERENCE_REQUIRED");
         const amountMinor = amount(input);
+        if (reference.startsWith("SYN-SIM-")) invalid("SYNTHETIC_REFERENCE_REQUIRED");
+        if (obligationId) {
+          const target = await checkout(db, obligationId, now);
+          if (target && (target.payerId !== payerId || !target.live ||
+              amountMinor > (await balance(db, obligationId)).dueMinor)) conflict("CHECKOUT_NOT_PAYABLE");
+        }
         if (await db.moneyReceipt.findUnique({ where: { centerId_reference: { centerId: currentCenter(), reference } } })) {
           conflict("PAYMENT_REFERENCE_EXISTS");
         }
@@ -187,15 +233,25 @@ export class EconomyService {
         if (input.confirmed !== true) invalid("FINANCE_CONFIRMATION_REQUIRED");
         const id = uuid(input.receiptId);
         const changed = await db.moneyReceipt.updateMany({
-          where: { id, verifiedAt: null }, data: { verifiedAt: now, verifiedById: accountId },
+          where: { id, verifiedAt: null, rejectedAt: null }, data: { verifiedAt: now, verifiedById: accountId },
         });
         if (changed.count !== 1) conflict("FINANCIAL_STATE_CHANGED");
+        const verified = await db.moneyReceipt.findUniqueOrThrow({ where: { id } });
+        if (verified.obligationId) {
+          await applyAvailable(db, now, verified.obligationId, id, accountId, verified.amountMinor);
+        }
         return id;
       }
       case "APPLY": {
         const { value, id: obligationId } = amountId(input, "obligationId");
         const receiptId = uuid(input.receiptId);
         const source = await funds(db, receiptId);
+        const target = await checkout(db, obligationId, now);
+        if (target && (!target.live || source.receipt.obligationId !== obligationId || source.receipt.payerId !== target.payerId)) {
+          conflict("CHECKOUT_NOT_PAYABLE");
+        }
+        if (source.receipt.obligationId && source.receipt.obligationId !== obligationId &&
+            await checkout(db, source.receipt.obligationId, now)) conflict("RECONCILIATION_REQUIRED");
         const dest = await balance(db, obligationId);
         if (source.receipt.currency !== dest.currency) invalid("CURRENCY_INVALID");
         if (value > source.availableMinor || value > dest.dueMinor) conflict("FINANCIAL_BALANCE_EXCEEDED");
@@ -295,7 +351,8 @@ export class EconomyService {
     if (actor.capabilities.includes(register)) {
       await this.policy.requireCurrentCapability(db, actor, register, now);
     } else if (!receipt.obligationId || receipt.payerId !== actor.personId ||
-      !await portalPatient(db, actor, await this.caseFor(db, receipt.obligationId), now)) unavailable();
+      (!await scopedPayer(db, actor, now, receipt.obligationId) &&
+       !await portalPatient(db, actor, await this.caseFor(db, receipt.obligationId), now))) unavailable();
     return receipt;
   }
 
@@ -320,7 +377,7 @@ export class EconomyService {
             if (prior.fingerprint !== fingerprint) conflict("REQUEST_ID_CONFLICT");
             return { id: prior.outcome };
           }
-          if (receipt.verifiedAt) conflict("FINANCIAL_STATE_CHANGED");
+          if (receipt.verifiedAt || receipt.rejectedAt) conflict("FINANCIAL_STATE_CHANGED");
           await requireAttachmentCapacity(db, document.length);
           attempted = true;
           await storePrivate(storageKey, document);
