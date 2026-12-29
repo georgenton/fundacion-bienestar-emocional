@@ -998,6 +998,113 @@ try {
     assert.equal(cancelledBalance.appliedMinor, 4400);
     assert.equal(cancelledBalance.live, false);
 
+    {
+      phase = "T12 public request to authenticated continuation and payment";
+      const portalPath = "agenda/appointments/my/inquiries";
+      const client = await login(actors.patient, f.name, "Mi cita");
+      const records = async (who = client, siteId = foundation) => (await call(who, siteId, portalPath)).requests;
+      const bookingId = randomUUID();
+      const chargeOwner = patientF.id;
+      const fresh = (await slots()).options[0];
+      assert(fresh);
+      await write({ ...input, requestId: bookingId, quote: fresh.quote });
+      const privatePath = portalPath + "/" + bookingId;
+      const optionsPath = privatePath + "/options?date=" + selection.date;
+      assert.deepEqual(await records(), []);
+      await call(client, foundation, optionsPath, undefined, 404);
+      await call(client, foundation, portalPath + "/" + randomUUID() + "/options?date=" + selection.date, undefined, 404);
+      await review(desk, bookingId, { ...link, applicantId: chargeOwner, requestId: randomUUID(), representationVerified: false }, 400);
+      assert.deepEqual(await records(), []);
+      const resolution = { ...link, applicantId: chargeOwner, requestId: randomUUID() };
+      await review(desk, bookingId, resolution);
+      assert.deepEqual(await records(client, horizon), []);
+      await call(client, horizon, optionsPath, undefined, 404);
+      await call(clinician, foundation, portalPath, undefined, 404);
+      const [portalEntry] = await records();
+      assert.equal(portalEntry.status, "REVIEWED");
+      assert.equal(portalEntry.id, bookingId);
+      assert(![care.id, link.patientId, input.email, shared.accountId].some(id => JSON.stringify(portalEntry).includes(id)));
+      assert.equal(await prisma.caseParticipant.count({ where: { caseId: care.id, portalAccess: true } }), 0);
+      await call(client, foundation, "cases/" + care.id + "/export", undefined, 404);
+      const customerHold = privatePath + "/hold";
+      const manual = { accept: true, startsAt: fresh.startsAt, quote: fresh.quote, requestId: randomUUID() };
+      await call(client, foundation, customerHold, { ...manual, amountMinor: 1 }, 400);
+      await call(client, foundation, customerHold, { ...manual, accept: false }, 400);
+      const inboxPortal = client.locator("details").filter({ has: client.locator("summary").filter({ hasText: "Mis solicitudes" }) }).first();
+      await button(client, "Mi cita").click();
+      await client.getByText("Mis solicitudes", { exact: true }).click();
+      const view = inboxPortal.locator("article").first();
+      await button(view, "Ver alternativas vigentes").click();
+      await view.locator("select").selectOption(fresh.quote);
+      await view.locator('input[type=checkbox]').check();
+      const offerSeen = async (width, screenName) => {
+        await client.setViewportSize({ width, height: 844 });
+        await view.scrollIntoViewIfNeeded();
+        assert(await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        if (evidence) await client.screenshot({ path: resolve(evidence, "t12-" + screenName + "-" + width + ".png"),
+          mask: [client.locator(".patient-session, .patient-selector, .patient-avatar")] });
+      };
+      await offerSeen(390, "cotizacion");
+      await offerSeen(320, "cotizacion");
+      await view.locator('input[type=checkbox]').focus();
+      assert(await view.locator('input[type=checkbox]').evaluate(element => getComputedStyle(element).outlineStyle !== "none"));
+      const issued = [];
+      await client.route(api + "/api/" + customerHold, async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        issued.push(route.request().postDataJSON());
+        if (issued.length === 1) {
+          assert.equal((await route.fetch()).status(), 201);
+          return route.abort();
+        }
+        return route.continue();
+      });
+      await button(view, "Aceptar y apartar").click();
+      await view.getByRole("alert").waitFor();
+      await button(view, "Aceptar y apartar").click();
+      await view.getByText(/Apartado temporal/).waitFor();
+      assert.equal(issued.length, 2);
+      assert.deepEqual(issued[0], issued[1]);
+      const [reservation] = await records();
+      const deadline = reservation.expiresAt;
+      const validUntil = Date.parse(deadline) - Date.now();
+      assert(validUntil > 0 && validUntil <= 10 * 60_000);
+      const debt = reservation.charge;
+      await call(client, foundation, privatePath + "/confirm", { version: reservation.version, requestId: randomUUID() }, 409);
+      await button(view, "Continuar al pago de ensayo").click();
+      await button(client, "Solicitar simulación de pago").click();
+      await client.getByText(/Pago de prueba pendiente de conciliación/).first().waitFor();
+      const attemptRow = await prisma.trialPayment.findFirstOrThrow({ where: { obligationId: debt } });
+      await command({ action: "TRIAL_QUERY", attemptId: attemptRow.id, simulatedResult: "APPROVED" });
+      await client.close();
+      const returning = await login(actors.patient, f.name, "Mi cita");
+      assert.equal((await records(returning))[0].expiresAt, deadline);
+      await button(returning, "Mi cita").click();
+      await returning.getByText("Mis solicitudes", { exact: true }).click();
+      const ownBooking = returning.locator(".patient-request").first();
+      await button(ownBooking, "Confirmar mi reserva").click();
+      await ownBooking.getByText("Reserva confirmada", { exact: true }).waitFor();
+      const finished = (await records(returning))[0];
+      assert.equal(finished.status, "CONFIRMED");
+      assert.equal(finished.canConfirm, false);
+      assert.equal((await call(returning, foundation, "portal/next-appointment")).appointment?.caseId === care.id, false);
+      await call(returning, foundation, "cases/" + care.id + "/export", undefined, 404);
+      for (const width of [390, 320]) {
+        await returning.setViewportSize({ width, height: 844 });
+        assert(await returning.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await ownBooking.scrollIntoViewIfNeeded();
+        if (evidence) await returning.screenshot({ path: resolve(evidence, "t12-confirmada-" + width + ".png"),
+          mask: [returning.locator(".patient-session, .patient-selector, .patient-avatar")] });
+      }
+      // A cached response is not authority once the administrative relationship ends.
+      const participant = { caseId: care.id, personId: link.patientId, kind: "PATIENT" };
+      const { id: participantId, endsAt } = await prisma.caseParticipant.findFirstOrThrow({ where: participant });
+      await prisma.caseParticipant.update({ where: { id: participantId }, data: { endsAt: new Date() } });
+      assert.deepEqual(await records(returning), []);
+      await call(returning, foundation, customerHold, issued[0], 404);
+      await prisma.caseParticipant.update({ where: { id: participantId }, data: { endsAt } });
+      await returning.close();
+    }
+
     const newRequest = async () => {
       const slot = (await slots()).options[0];
       const id = randomUUID();

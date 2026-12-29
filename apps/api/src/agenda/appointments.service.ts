@@ -1,3 +1,5 @@
+import { audit, audited, unavailable } from "../clinical/clinical-access.js";
+import { applicantAction, myRequests, availableFor, providerFor, reviewedRequest } from "../portal/requests.js";
 import { publicSlots, optionKey, quoteVersion } from "./public-slots.js";
 import { balance } from "../economy/ledger.js";
 import { civilDate, checkCapacity, professionalEligibility } from "./availability.js";
@@ -166,7 +168,44 @@ export class AppointmentsService {
     return { service, modality, slot, tariff, room, price: { amountMinor, currency: tariff.currency, quote } };
   }
 
-  hold(actor: ActorContext, body: unknown) {
+  myRequests(actor: ActorContext) {
+    return audited(actor, "PORTAL_BOOKINGS_LIST", "UserAccount", actor.accountId, () => myRequests(actor));
+  }
+
+  choices(actor: ActorContext, inquiryId: string, day: unknown) {
+    return audited(actor, "PORTAL_INQUIRY_SLOTS", "BookingInquiry", inquiryId,
+      () => availableFor(actor, inquiryId, day));
+  }
+
+  holdFromPortal(actor: ActorContext, id: string, body: unknown) {
+    const values = applicantAction(body);
+    return audited(actor, "PORTAL_HOLD", "BookingInquiry", id, async () => {
+      const selection = await agendaTransaction(async (db, now) => {
+        const current = await reviewedRequest(db, actor, now, id);
+        const service = await this.requireCase(db, current.caseId);
+        return { caseId: current.caseId, professionalId: await providerFor(db, actor.centerId,
+          service.service.id, current.inquiry.optionKey) };
+      });
+      return this.hold(actor, { ...selection, inquiryId: id, quote: text(values.quote, 64, 64),
+        startsAt: values.startsAt, requestId: uuid(values.requestId), acceptedByApplicant: true }, id);
+    });
+  }
+
+  confirmFromPortal(actor: ActorContext, id: string, body: unknown) {
+    const input = object(body);
+    const version = integer(input.version, 1, 2_147_483_646);
+    if (Object.keys(input).some(k => !["version","requestId"].includes(k))) invalid();
+    return audited(actor, "PORTAL_CONFIRM", "BookingInquiry", id, async () => {
+      const appointmentId = await agendaTransaction(async (db, now) => {
+        const row = await reviewedRequest(db, actor, now, id);
+        if (!row.appointmentId) unavailable();
+        return row.appointmentId;
+      });
+      return this.confirm(actor, appointmentId, { version, requestId: uuid(input.requestId) }, id);
+    });
+  }
+
+  hold(actor: ActorContext, body: unknown, portal?: string) {
     const input = object(body);
     const caseId = uuid(input.caseId);
     const professionalId = uuid(input.professionalId);
@@ -180,7 +219,7 @@ export class AppointmentsService {
         const { service, modality, slot, tariff, room, price } = await this.prepare(db, now, caseId, professionalId, startsAt);
         if (accepted && accepted !== price.quote) conflict("SERVICE_QUOTE_CHANGED");
         if (inquiryId) {
-          await this.policy.requireCurrentCapability(db, actor, capabilities.personManage, now);
+          if (!portal) await this.policy.requireCurrentCapability(db, actor, capabilities.personManage, now);
           const inquiry = await db.bookingInquiry.findFirst({
             where: { requestId: inquiryId, centerId: actor.centerId }, include: { review: true },
           });
@@ -198,6 +237,8 @@ export class AppointmentsService {
             date: civilDate(startsAt), modality }, now);
           if (!options.some(o => o.quote === accepted)) conflict("INQUIRY_SLOT_CHANGED");
         }
+        // Reception explicitly validates free offers and keeps ownership of those holds.
+        if (portal && price.amountMinor === 0) conflict("FREE_REVIEW_REQUIRED");
         const held = await db.appointment.create({
           data: {
             ...slot, room, roomCenterId: room ? currentCenter() : null, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
@@ -211,18 +252,19 @@ export class AppointmentsService {
           await db.bookingReview.update({ where: { centerId_inquiryId: { centerId: actor.centerId, inquiryId } },
             data: { appointmentId: held.id, acceptedAt: now, acceptedQuote: accepted } });
           if (held.amountMinor > 0) {
-            await this.policy.requireCurrentCapability(db, actor, capabilities.financeRegister, now);
+            if (!portal) await this.policy.requireCurrentCapability(db, actor, capabilities.financeRegister, now);
             await db.obligation.create({ data: {
               appointmentId: held.id, amountMinor: held.amountMinor, currency: held.currency,
             } });
           }
-          await this.policy.recordOperation(db, actor, capability, "INQUIRY_QUOTE_ACCEPTED", "BookingInquiry", inquiryId);
+          if (portal) await audit(db, actor, "PORTAL_QUOTE_ACCEPTED", "BookingInquiry", inquiryId);
+          else await this.policy.recordOperation(db, actor, capability, "INQUIRY_QUOTE_ACCEPTED", "BookingInquiry", inquiryId);
         }
         return held;
-      });
+      }, portal);
   }
 
-  confirm(actor: ActorContext, id: string, body: unknown) {
+  confirm(actor: ActorContext, id: string, body: unknown, portal?: string) {
     const input = object(body);
     const version = integer(input.version, 1, 2_147_483_646);
     return this.mutate(actor, input.requestId, "APPOINTMENT_CONFIRM", { id, version, ...(input.freeApproved === true ? { freeApproved: true } : {}) }, async (db, now) => {
@@ -247,7 +289,7 @@ export class AppointmentsService {
         where: { id }, data: { room, roomCenterId: room ? currentCenter() : null, status: "CONFIRMED", holdExpiresAt: null, version: { increment: 1 } },
         select: appointmentFields(),
       });
-    });
+    }, portal);
   }
 
   reschedule(actor: ActorContext, id: string, body: unknown) {
@@ -327,14 +369,21 @@ export class AppointmentsService {
   private async mutate(
     actor: ActorContext, requestId: unknown, action: string, parameters: Record<string, unknown>,
     write: (db: Prisma.TransactionClient, now: Date) => Promise<AppointmentView>,
+    portal?: string,
   ) {
-    await this.policy.requireCapability(actor, capability, "Appointment");
+    if (!portal) await this.policy.requireCapability(actor, capability, "Appointment");
     const key = text(requestId, 8, 100);
     if (!/^[A-Za-z0-9_-]+$/.test(key)) invalid("REQUEST_ID_INVALID");
-    const fingerprint = createHash("sha256").update(JSON.stringify({ action, parameters })).digest("hex");
+    const fingerprint = createHash("sha256").update(JSON.stringify({ action, parameters, portal })).digest("hex");
     try {
       return await agendaTransaction(async (db, now) => {
-        await this.policy.requireCurrentCapability(db, actor, capability, now);
+        if (portal) {
+          const link = await reviewedRequest(db, actor, now, portal);
+          if (action === "APPOINTMENT_CONFIRM" && link.appointmentId !== parameters.id) unavailable();
+          if (action === "APPOINTMENT_HOLD" && parameters.caseId !== link.caseId) unavailable();
+        } else {
+          await this.policy.requireCurrentCapability(db, actor, capability, now);
+        }
         const previous = await db.agendaRequest.findUnique({
           where: { centerId_actorId_key: { centerId: actor.centerId, actorId: actor.accountId, key } },
         });
@@ -346,10 +395,11 @@ export class AppointmentsService {
         if (action === "APPOINTMENT_CONFIRM" || action === "APPOINTMENT_RESCHEDULE") {
           await enqueueReminder(db, now, result);
         }
-        const response = JSON.parse(JSON.stringify(presentAppointment(result))) as Prisma.InputJsonObject;
+        const response = JSON.parse(JSON.stringify(portal ? { id: portal, accepted: true } : presentAppointment(result))) as Prisma.InputJsonObject;
         await db.agendaRequest.create({ data: { actorId: actor.accountId, key, fingerprint, result: response } });
         const originalId = result.previousId && action === "APPOINTMENT_RESCHEDULE" ? result.previousId : null;
-        await this.policy.recordOperation(db, actor, capability, action, "Appointment", result.id, {
+        if (portal) await audit(db, actor, "PORTAL_" + action, "Appointment", result.id);
+        else await this.policy.recordOperation(db, actor, capability, action, "Appointment", result.id, {
           version: result.version, originalId, attendance: result.attendance, cancellationParty: result.cancellationParty,
         });
         return response;
