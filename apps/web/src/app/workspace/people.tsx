@@ -2,7 +2,7 @@
 
 import { useVersionedWrite } from "./versioned-write";
 import type { Navigate } from "./journey/consultation";
-import { type RefObject, useEffect, useRef, useImperativeHandle, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useImperativeHandle, useState } from "react";
 import { DocumentFields, readDocument } from "../document-fields";
 import { dateLabel, explain, modalities, tariffLabel, toInstant, type CaseSummary, type Catalog } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
@@ -156,28 +156,47 @@ function Inquiries({ request, person }: { request: Requester; person?: PersonDet
   const [rows, setRows] = useState<Inquiry[]>();
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
+  const currentRead = useRef<AbortController | null>(null);
+
+  const reload = useCallback(async () => {
+    currentRead.current?.abort();
     const pending = new AbortController();
-    request<Inquiry[]>("booking-inquiries", undefined, pending.signal)
-      .then(data => { if (!pending.signal.aborted) setRows(data); })
-      .catch(error => { if (!pending.signal.aborted) setError(explain(error)); });
-    return () => pending.abort();
-  }, [open, request]);
+    currentRead.current = pending;
+    setError("");
+    try {
+      const data = await request<Inquiry[]>("booking-inquiries", undefined, pending.signal);
+      if (!pending.signal.aborted) setRows(data);
+    } catch (failure) {
+      if (!pending.signal.aborted) setError(explain(failure));
+      throw failure;
+    }
+  }, [request]);
+
+  useEffect(() => {
+    if (open) void reload().catch(() => { /* The retry action is rendered below. */ });
+    return () => currentRead.current?.abort();
+  }, [open, reload]);
   return <details className="action-details" onToggle={event => {
+    // React also dispatches the nested archive disclosure to this listener.
+    if (event.target !== event.currentTarget) return;
+    currentRead.current?.abort();
     setRows(undefined);
     setError("");
     setOpen(event.currentTarget.open);
   }}>
     <summary>Solicitudes del portal · Por vincular y revisadas</summary>
     <p>Últimas 50 del centro. Verifique identidad, representación, caso y condiciones antes de apartar una hora.</p>
-    {error ? <p role="alert">{error}</p> : !rows ? <p role="status">Consultando…</p> :
+    {error && <div role="alert">
+      <p>{error}</p>
+      <button type="button" className="secondary" onClick={() => void reload().catch(() => undefined)}>Reintentar consulta</button>
+    </div>}
+    {!rows ? !error && <p role="status">Consultando…</p> :
       !rows.length ? <p>Sin solicitudes.</p> : rows.map(row => <article className="record" key={row.requestId}>
         <strong>{row.service} · {dateLabel(row.startsAt)}</strong>
         <p>{modalities[row.modality]} · Cotización de ensayo {tariffLabel(row.amountMinor)}</p>
         <p>{row.documentKey} · {row.email}</p>
         <Review key={row.requestId + (row.review?.caseId ?? "") + (person?.id ?? "")} request={request} person={person} row={row}
-          refresh={async () => setRows(await request<Inquiry[]>("booking-inquiries"))} />
+          refresh={reload} />
       </article>)}
   </details>;
 }

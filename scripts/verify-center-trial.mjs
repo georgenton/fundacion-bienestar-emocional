@@ -812,11 +812,78 @@ try {
     const inquiryId = input.requestId;
     const archiveId = randomUUID();
     await write({ ...input, requestId: archiveId, quote: (await slots()).options[0].quote });
-    const archiving = { requestId: randomUUID(), decision: "ARCHIVE" };
-    const archived = await review(desk, archiveId, archiving);
-    assert.equal(archived.status, "ARCHIVED");
-    assert.deepEqual(archived, await review(desk, archiveId, archiving));
-    await review(desk, archiveId, link, 409);
+    phase = "F54-UI-01 native nested toggle, recovery and archive";
+    const screen = await login(reception, f.name);
+    try {
+      await button(screen, "Pacientes").click();
+      const queue = screen.locator("details").filter({ has: screen.locator("summary")
+        .filter({ hasText: "Solicitudes del portal" }) }).first();
+      const panel = queue.locator("summary").first();
+      const item = queue.locator("article").first();
+      const nested = item.locator("summary").filter({ hasText: "Archivar solicitud" });
+      const close = item.getByLabel("Cerrar esta solicitud sin reservar.");
+      const head = /\/api\/booking-inquiries$/;
+      const commit = /\/api\/booking-inquiries\/[^/]+\/review$/;
+      const reads = [];
+      const writes = [];
+      screen.on("request", event => {
+        if (head.test(event.url()) && event.method() === "GET") reads.push(event);
+        if (commit.test(event.url()) && event.method() === "POST") writes.push(event);
+      });
+      await panel.click();
+      await nested.waitFor();
+      const toggle = async () => {
+        const observed = queue.evaluate(outer => new Promise(resolveToggle => {
+          outer.addEventListener("toggle", event => {
+            resolveToggle({ nested: event.target !== outer, bubbles: event.bubbles });
+          }, { capture: true, once: true });
+        }));
+        await nested.click();
+        assert.deepEqual(await observed, { nested: true, bubbles: false });
+        await screen.evaluate(() => new Promise(resolveFrame => requestAnimationFrame(() => requestAnimationFrame(resolveFrame))));
+        assert(await item.isVisible(), "F54-UI-01: row disappeared");
+        assert.equal(await queue.getByText("Consultando…").count(), 0);
+      };
+      await toggle();
+      assert(await button(item, "Archivar sin vincular").isVisible());
+      await close.check();
+      await toggle();
+      await toggle();
+      assert(await close.isChecked());
+      assert.equal(reads.length, 1);
+      assert.equal(writes.length, 0);
+      if (evidence) {
+        for (const width of [1440, 390, 320]) {
+          await screen.setViewportSize({ width, height: 900 });
+          await nested.scrollIntoViewIfNeeded();
+          await screen.screenshot({ path: resolve(evidence, "f54-archivo-" + width + ".png"),
+            mask: [screen.locator(".workspace-title,.center-selector,.session,.center-identity,.person-list")] });
+        }
+      }
+      const destination = endpoint(archiveId) + "/review";
+      const done = screen.waitForResponse(resp => resp.url().endsWith("/" + destination) && resp.request().method() === "POST");
+      await button(item, "Archivar sin vincular").click();
+      const response = await done;
+      assert.equal(response.status(), 201);
+      const archived = await response.json();
+      assert.equal(archived.status, "ARCHIVED");
+      await item.getByText("Archivada", { exact: true }).waitFor();
+      await panel.click();
+      await screen.route(head, route => route.fulfill({ status: 503, json: { code: "TEMPORARY_FAILURE" } }), { times: 1 });
+      await panel.click();
+      await queue.getByRole("alert").first().waitFor();
+      await button(queue, "Reintentar consulta").click();
+      await item.getByText("Archivada", { exact: true }).waitFor();
+      assert.equal(writes.length, 1);
+      assert.equal(reads.length, 4);
+      const archiving = writes[0].postDataJSON();
+      assert.deepEqual(Object.keys(archiving).sort(), ["decision", "requestId"]);
+      assert.deepEqual(archived, await review(desk, archiveId, archiving));
+      assert.equal(await prisma.bookingReview.count({ where: { inquiryId: archiveId } }), 1);
+      await review(desk, archiveId, link, 409);
+    } finally {
+      await screen.context().close();
+    }
     await review(desk, inquiryId, link, 404, horizon);
     await review(clinician, inquiryId, link, 403);
     await review(desk, inquiryId, { ...link, representationVerified: false }, 400);
