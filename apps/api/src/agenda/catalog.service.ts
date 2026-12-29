@@ -1,3 +1,4 @@
+import { revisionWrite } from "./revision-write.js";
 import { busy, fitsCenter, parseSchedule } from "./availability.js";
 import { centerCard, representativeCard } from "./center-profile.js";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
@@ -77,18 +78,20 @@ export class CatalogService {
     return this.configure(actor, "CENTER_WEEK_UPDATE", "CenterCatalog", async (db, now) => {
       await this.requireAdministrator(db, actor, now);
       const where = { centerId: actor.centerId };
-      await db.centerCatalog.upsert({ where, create: where, update: {}, select: { centerId: true } });
-      const saved = await db.centerCatalog.updateMany({
-        where: { ...where, scheduleVersion }, data: { schedule, scheduleVersion: { increment: 1 } },
+      return revisionWrite(db, actor, "CENTER_WEEK_UPDATE", input.requestId, { schedule, scheduleVersion }, async () => {
+        await db.centerCatalog.upsert({ where, create: where, update: {}, select: { centerId: true } });
+        const saved = await db.centerCatalog.updateMany({
+          where: { ...where, scheduleVersion }, data: { schedule, scheduleVersion: { increment: 1 } },
+        });
+        if (!saved.count) throw new ConflictException({ code: "SCHEDULE_STALE" });
+        const booked = await db.appointment.findMany({
+          where: { careCase: { centerId: actor.centerId }, ...busy(now), occupiedUntil: { gt: now } },
+          select: { id: true, startsAt: true, occupiedUntil: true, status: true, room: true },
+          orderBy: { startsAt: "asc" },
+        });
+        const affected = booked.filter(item => !fitsCenter(schedule, item) || (item.room && !schedule.rooms.includes(item.room)));
+        return { scheduleVersion: scheduleVersion + 1, affected };
       });
-      if (!saved.count) throw new ConflictException({ code: "SCHEDULE_STALE" });
-      const booked = await db.appointment.findMany({
-        where: { careCase: { centerId: actor.centerId }, ...busy(now), occupiedUntil: { gt: now } },
-        select: { id: true, startsAt: true, occupiedUntil: true, status: true, room: true },
-        orderBy: { startsAt: "asc" },
-      });
-      const affected = booked.filter(item => !fitsCenter(schedule, item) || (item.room && !schedule.rooms.includes(item.room)));
-      return { scheduleVersion: scheduleVersion + 1, affected };
     }, () => actor.centerId);
   }
 
