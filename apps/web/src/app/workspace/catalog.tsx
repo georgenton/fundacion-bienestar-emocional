@@ -144,7 +144,7 @@ function PatientQuota({ service, changed }: { service: Service | undefined; chan
 
 export function CatalogPane({ request, catalog, reload, slug, administrator, guard }: {
   guard: RefObject<Navigate | null>;
-  slug: string; administrator: boolean; request: Requester; catalog: Catalog; reload: () => Promise<void> }) {
+  slug: string; administrator: boolean; request: Requester; catalog: Catalog; reload: () => Promise<Catalog> }) {
   const creationKey = useRef("");
   const [saved, setSaved] = useState("");
   const [serviceId, setServiceId] = useState("");
@@ -158,12 +158,13 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   const [saving, setSaving] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
 
+  const hours = useRef<{ leave: () => boolean } | null>(null);
   function canLeave() {
     return !saving && (!dirty || window.confirm("¿Descartar los cambios de este servicio?"));
   }
 
   useImperativeHandle(guard, () => next => {
-    if (canLeave()) next();
+    if (canLeave() && (!hours.current || hours.current.leave())) next();
   });
   useEffect(() => {
     if (!dirty && !saving) return;
@@ -315,7 +316,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
         </details>
       </section>
 
-      {administrator && <CenterHours catalog={catalog} request={request} reload={reload} />}
+      {administrator && <CenterHours protection={hours} catalog={catalog} request={request} reload={reload} />}
       <section className="panel">
         <div className="section-heading"><h2 id="professional-hours" tabIndex={-1}>Disponibilidad</h2><small>America/Guayaquil</small></div>
         <label>Profesional para configurar<select value={professionalId} onChange={event => {

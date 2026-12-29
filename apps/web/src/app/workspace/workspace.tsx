@@ -100,8 +100,10 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   }, [request, initialAgenda]);
 
   async function reloadCatalog() {
-    setCatalog(await request<Catalog>("agenda/catalog"));
+    const updated = await request<Catalog>("agenda/catalog");
+    setCatalog(updated);
     setLoaded(true);
+    return updated;
   }
   const canManageAgenda = scope?.capabilities.includes("agenda:manage") ?? false;
   const canSeeAgenda = canManageAgenda || scope?.roleCodes.some(role => role === "PATIENT" || role === "PROFESSIONAL");
