@@ -1,3 +1,5 @@
+import { revisionWrite } from "./revision-write.js";
+import { busy, fitsCenter, parseSchedule } from "./availability.js";
 import { centerCard, representativeCard } from "./center-profile.js";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { activeAccount, activeRole, capabilities, centerMembershipScope, type ActorContext } from "@fbe/access-policy";
@@ -39,7 +41,7 @@ export class CatalogService {
     await this.policy.requireCapability(actor, capability, "ServiceDefinition");
     const now = new Date();
     const [publication, services, professionals] = await Promise.all([
-      prisma.centerCatalog.findUnique({ where: { centerId: actor.centerId }, select: { published: true } }),
+      prisma.centerCatalog.findUnique({ where: { centerId: actor.centerId }, select: { published: true, schedule: true, scheduleVersion: true } }),
       prisma.serviceDefinition.findMany({
         orderBy: [{ enabled: "desc" }, { name: "asc" }],
         include: {
@@ -60,12 +62,37 @@ export class CatalogService {
         },
       }),
     ]);
-    return { published: publication?.published ?? false,
+    return { published: publication?.published ?? false, schedule: publication?.schedule ?? null,
+      scheduleVersion: publication?.scheduleVersion ?? 0,
       services: services.map(({ creationKey, tariffs, ...service }) => ({
         ...service, tariffs: tariffs.slice(0, 20), currentPrice: tariffs.find(rate => rate.startsAt <= now)?.amountMinor ?? null,
       })), professionals: professionals.map(({ accountId, account, person, createdAt }) => ({
       id: accountId, person, joinedAt: createdAt, ...account,
     })), timezone: "America/Guayaquil" };
+  }
+
+  async schedule(actor: ActorContext, body: unknown) {
+    const input = object(body);
+    const schedule = parseSchedule(input);
+    const scheduleVersion = integer(input.scheduleVersion, 0, 2_147_483_646);
+    return this.configure(actor, "CENTER_WEEK_UPDATE", "CenterCatalog", async (db, now) => {
+      await this.requireAdministrator(db, actor, now);
+      const where = { centerId: actor.centerId };
+      return revisionWrite(db, actor, "CENTER_WEEK_UPDATE", input.requestId, { schedule, scheduleVersion }, async () => {
+        await db.centerCatalog.upsert({ where, create: where, update: {}, select: { centerId: true } });
+        const saved = await db.centerCatalog.updateMany({
+          where: { ...where, scheduleVersion }, data: { schedule, scheduleVersion: { increment: 1 } },
+        });
+        if (!saved.count) throw new ConflictException({ code: "SCHEDULE_STALE" });
+        const booked = await db.appointment.findMany({
+          where: { careCase: { centerId: actor.centerId }, ...busy(now), occupiedUntil: { gt: now } },
+          select: { id: true, startsAt: true, occupiedUntil: true, status: true, room: true },
+          orderBy: { startsAt: "asc" },
+        });
+        const affected = booked.filter(item => !fitsCenter(schedule, item) || (item.room && !schedule.rooms.includes(item.room)));
+        return { scheduleVersion: scheduleVersion + 1, affected };
+      });
+    }, () => actor.centerId);
   }
 
   async profile(actor: ActorContext) {

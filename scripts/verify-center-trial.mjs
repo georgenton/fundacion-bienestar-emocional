@@ -327,6 +327,108 @@ try {
     { version: b.booking.version, party: "PATIENT", reason: "Ensayo sintético", requestId: randomUUID() }, 404);
   await assert.rejects(prisma.appointment.update({ where: { id: a.booking.id }, data: { serviceId: b.service.id } }), /CENTER_RELATION_INVALID|check constraint/i);
 
+  {
+    phase = "weekly hours, closure, real interval and last quota race";
+    const path = "agenda/catalog/schedule";
+    const standard = Array.from({ length: 7 }, (_, i) => ({ weekday: i + 1, open: 480, close: 1080 }));
+    const testDay = localDay(7);
+    const config = { hours: standard, step: 15, rooms: ["sala 1"], closed: [testDay], scheduleVersion: 0 };
+    await call(desk, foundation, path, config, 403);
+    await call(admin, foundation, path, { ...config, hours: [standard[0], standard[0]] }, 400);
+    await call(admin, foundation, path, { ...config, rooms: ["sala", "SALA"] }, 400);
+    await call(admin, foundation, path, { ...config, closed: ["2027-02-30"] }, 400);
+    const saved = await call(admin, foundation, path, config);
+    assert.equal(saved.scheduleVersion, 1);
+    assert.equal((await call(admin, horizon, "agenda/catalog")).schedule, null);
+    await call(admin, foundation, path, config, 409);
+    const at = (day, time) => day + "T" + time + ":00-05:00";
+    const trial = (site, time) => call(desk, foundation, "agenda/appointments/hold", hold(site, time, randomUUID()), 409);
+    assert.equal((await trial(a, at(testDay, "11:00"))).code, "CENTER_CLOSED");
+    const hours = Array.from({ length: 7 }, (_, i) => [
+      { weekday: i + 1, open: 480, close: 690 }, { weekday: i + 1, open: 780, close: 1080 },
+    ]).flat();
+    await call(admin, foundation, path, { ...config, hours, closed: [], scheduleVersion: 1 });
+    // A 40-minute visit + 10 minutes after it fits at 10:40 but not 10:41.
+    assert.equal((await trial(a, at(testDay, "10:41"))).code, "CENTER_CLOSED");
+    const caseData = await prisma.careCase.findFirstOrThrow({ where: { id: a.care.id } });
+    const secondCase = await prisma.careCase.create({ data: {
+      centerId: foundation, referenceCode: "SYN-QUOTA-CASE", serviceId: caseData.serviceId, modality: "ONLINE",
+    } });
+    const assignment = await prisma.caseAssignment.findFirstOrThrow({ where: { caseId: a.care.id, accountId: shared.accountId } });
+    await prisma.caseAssignment.create({ data: { caseId: secondCase.id, accountId: shared.accountId, startsAt: assignment.startsAt,
+      function: "TREATING_PROFESSIONAL", allowedActions: [caseActions.appointmentRead] } });
+    await prisma.caseParticipant.create({ data: { centerId: foundation, caseId: secondCase.id, personId: a.person.id, kind: "PATIENT" } });
+    await prisma.serviceDefinition.update({ where: { id: a.service.id }, data: { quotaPeriod: "DAY", quotaCount: 1 } });
+    const otherCase = { ...a, care: secondCase };
+    const candidates = [hold(a, at(testDay, "10:40"), randomUUID()), hold(otherCase, at(testDay, "13:00"), randomUUID())];
+    const requests = await Promise.all(candidates.map(data => request(desk, foundation, "agenda/appointments/hold", data)));
+    assert.deepEqual(requests.map(response => response.status()).sort(), [201, 409]);
+    const winner = requests.findIndex(response => response.status() === 201);
+    assert.equal((await requests[1 - winner].json()).code, "SERVICE_QUOTA_EXCEEDED");
+    const booking = await requests[winner].json();
+    const retained = await call(desk, foundation, "agenda/appointments/hold", candidates[winner]);
+    assert.equal(retained.id, booking.id);
+    await call(desk, foundation, "agenda/appointments/hold", { ...candidates[winner], startsAt: at(testDay, "15:00") }, 409);
+    const blocked = await call(admin, foundation, path, { ...config, scheduleVersion: 2 });
+    assert(blocked.affected.some(entry => entry.id === booking.id));
+    assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: booking.id } })).status, "HELD");
+    await call(admin, foundation, path, { ...config, closed: [], scheduleVersion: 3 });
+    await prisma.appointment.update({ where: { id: booking.id }, data: { holdExpiresAt: new Date(Date.now() - 5000) } });
+    const second = await call(desk, foundation, "agenda/appointments/hold", candidates[1 - winner]);
+    const confirmed = await call(desk, foundation, `agenda/appointments/${second.id}/confirm`,
+      { version: second.version, requestId: randomUUID() });
+    assert.equal(confirmed.status, "CONFIRMED");
+    const move = { version: confirmed.version, professionalId: shared.accountId, reason: "Ensayo controlado de cupo" };
+    const moved = await call(desk, foundation, `agenda/appointments/${confirmed.id}/reschedule`,
+      { ...move, requestId: randomUUID(), startsAt: at(testDay, "15:00") });
+    assert.equal(moved.status, "CONFIRMED");
+    const another = await call(desk, foundation, "agenda/appointments/hold", hold(a, at(localDay(10), "15:00"), randomUUID()));
+    const denied = await call(desk, foundation, `agenda/appointments/${moved.id}/reschedule`,
+      { ...move, version: moved.version, requestId: randomUUID(), startsAt: at(localDay(10), "10:00") }, 409);
+    assert.equal(denied.code, "SERVICE_QUOTA_EXCEEDED");
+    assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: moved.id } })).status, "CONFIRMED");
+    for (const row of [another, moved]) {
+      await call(desk, foundation, `agenda/appointments/${row.id}/cancel`,
+        { version: row.version, party: "ADMINISTRATIVE", reason: "Fin de prueba de agenda", requestId: randomUUID() });
+    }
+    await prisma.serviceDefinition.update({ where: { id: a.service.id }, data: { quotaPeriod: null, quotaCount: null } });
+    phase = "a single room for the whole 90 minutes";
+    await call(admin, foundation, path, { ...config, rooms: ["Sala A","Sala B"], closed: [], scheduleVersion: 4 });
+    const physical = await prisma.serviceDefinition.create({ data: {
+      centerId: foundation, name: "Presencial 90 sintético", durationMinutes: 90, marginMinutes: 0, modalities: ["IN_PERSON"],
+    } });
+    const rate = await prisma.serviceTariff.create({ data: { serviceId: physical.id, startsAt: new Date(), currency: "USD", amountMinor: 0 } });
+    await prisma.serviceProfessional.create({ data: { serviceId: physical.id, professionalId: shared.accountId } });
+    const physicalCase = await prisma.careCase.create({ data: {
+      centerId: foundation, serviceId: physical.id, referenceCode: "SYN-ROOM-90", modality: "IN_PERSON",
+    } });
+    await prisma.caseAssignment.create({ data: { caseId: physicalCase.id, accountId: shared.accountId, startsAt: assignment.startsAt,
+      function: "TREATING_PROFESSIONAL", allowedActions: [caseActions.appointmentRead] } });
+    const physicalDay = localDay(14);
+    const time = value => new Date(at(physicalDay, value));
+    // Another clinician uses A during the first half and B during the second half.
+    for (const [room, begins, ends] of [["SALA A", "09:00", "09:45"], ["SALA B", "09:45", "10:30"]]) {
+      await prisma.appointment.create({ data: {
+        room, roomCenterId: foundation, caseId: physicalCase.id, serviceId: physical.id, professionalId: actors.professionalB.accountId,
+        serviceName: physical.name, modality: "IN_PERSON", tariffId: rate.id, createdByAccountId: reception.accountId,
+        startsAt: time(begins), endsAt: time(ends), occupiedUntil: time(ends), amountMinor: 0, currency: "USD",
+        durationMinutes: 45, marginMinutes: 0, status: "CONFIRMED",
+      } });
+    }
+    const visit = { care: physicalCase };
+    assert.equal((await trial(visit, at(physicalDay, "09:00"))).code, "ROOM_UNAVAILABLE");
+    const contenders = await Promise.all([1, 2].map(() =>
+      request(desk, foundation, "agenda/appointments/hold", hold(visit, at(physicalDay, "09:45"), randomUUID()))));
+    assert.deepEqual(contenders.map(response => response.status()).sort(), [201, 409]);
+    const successful = await contenders.find(response => response.status() === 201).json();
+    assert.equal(successful.room, "SALA A");
+    assert.equal(successful.amountMinor, 0);
+    const live = await call(desk, foundation, "agenda/appointments/hold", hold(a, at(physicalDay, "13:00"), randomUUID()));
+    assert.equal(live.room, null);
+    assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: successful.id } })).status, "HELD");
+    await call(admin, foundation, path, { ...config, rooms: [], closed: [], scheduleVersion: 5 });
+  }
+
   phase = "one synthetic meeting per booking across centers";
   const letters = length => Array.from(randomBytes(length), byte => String.fromCharCode(97 + byte % 26)).join("");
   const meeting = { url: `https://meet.google.com/${letters(3)}-${letters(4)}-${letters(3)}`, safetyChecked: true };

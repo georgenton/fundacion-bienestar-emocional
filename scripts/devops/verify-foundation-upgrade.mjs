@@ -72,7 +72,7 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false) {
+function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false, normalizeSchedule = false) {
   // At schema 8 the trial flag and global identity audit are already part of
   // the baseline. Only columns and tables introduced in 9 may be omitted.
   const base = exact || normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
@@ -89,6 +89,8 @@ function snapshot(database, compareCenters = false, normalizeSetup = false, exac
         encode(sha256(convert_to(COALESCE(string_agg(row_data::text, chr(10) ORDER BY row_data::text), ''), 'UTF8')), 'hex'))
       FROM (SELECT %s AS row_data FROM public.%I t) rows;
     $check$, tablename, CASE
+        WHEN ${normalizeSchedule} AND tablename = 'CenterCatalog' THEN 'to_jsonb(t) - ARRAY[''schedule'', ''scheduleVersion'']'
+        WHEN ${normalizeSchedule} AND tablename = 'Appointment' THEN 'to_jsonb(t) - ARRAY[''room'',''roomCenterId'']'
         WHEN ${normalizeCatalog} AND tablename = 'ServiceDefinition' THEN 'to_jsonb(t) - ARRAY[''published'', ''publicDescription'', ''creationKey'', ''quotaPeriod'', ''quotaCount'']'
         WHEN ${normalizeCatalog} AND tablename = 'ServiceProfessional' THEN 'to_jsonb(t) - ''priceMinor'''
         WHEN tablename = 'AccountInvitation' THEN '${invitationRow.replaceAll("'", "''")}'
@@ -490,7 +492,9 @@ try {
   phase = "upgrade-eleven-to-directory-and-restore-eleven";
   const beforeDirectory = snapshot(upgradeDatabase, true, false, true);
   const directoryArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  const directoryName = "202612280002_center_directory";
+  await cp(join(migrations, directoryName), join(setupDirectory, directoryName), { recursive: true });
+  output(migrate(setupConfig, upgradeDatabase));
   const directory = appliedMigrations(upgradeDatabase);
   assert.deepEqual(directory.slice(0, -1), catalog);
   assert.equal(directory.at(-1).split(":")[0], "202612280002_center_directory");
@@ -502,6 +506,22 @@ try {
   assert.deepEqual(appliedMigrations(directoryReturn), catalog);
   assert.deepEqual(snapshot(directoryReturn, true, false, true), beforeDirectory);
   await verifyFiles(setupFiles, fileManifest(directoryReturn));
+
+  phase = "upgrade-twelve-to-schedule-and-restore-twelve";
+  const beforeSchedule = snapshot(upgradeDatabase, true, false, true);
+  const scheduleArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const schedule = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(schedule.slice(0, -1), directory);
+  assert.equal(schedule.at(-1).split(":")[0], "202612280003_agenda_capacity");
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true, false, true), beforeSchedule);
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  const scheduleReturn = "fbe_schedule_twelve_return";
+  runDocker(["exec", container, "createdb", "-U", user, scheduleReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", scheduleReturn], { input: scheduleArchive });
+  assert.deepEqual(appliedMigrations(scheduleReturn), directory);
+  assert.deepEqual(snapshot(scheduleReturn, true, false, true), beforeSchedule);
+  await verifyFiles(setupFiles, fileManifest(scheduleReturn));
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -603,6 +623,7 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
+    scheduleMigrations: schedule.length, returnedFromSchedule: directory.length, reconciledScheduleTables: beforeSchedule.length,
     directoryMigrations: directory.length, returnedFromDirectory: catalog.length, reconciledDirectoryTables: beforeDirectory.length,
     catalogMigrations: catalog.length, returnedFromCatalog: copilot.length, reconciledCatalogTables: beforeCatalog.length,
     copilotMigrations: copilot.length, returnedFromCopilot: configured.length, reconciledSetupTables: beforeCopilot.length,

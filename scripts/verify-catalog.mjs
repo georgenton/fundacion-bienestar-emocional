@@ -159,6 +159,48 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await admin.setViewportSize({ width: 1440, height: 900 });
   await button(admin, "Horario laboral").click();
   await admin.locator("#professional-hours:focus").waitFor();
+  const hours = admin.locator(".calendar-settings");
+  await hours.getByRole("heading", { name: "Horario del centro" }).waitFor();
+  await button(admin, "Añadir tramo").click();
+  await hours.getByRole("alert").waitFor();
+  await capture(admin, "b2-horario", 1440);
+  await capture(admin, "b2-horario-movil", 390);
+  await capture(admin, "b2-horario-minimo", 320);
+  await admin.setViewportSize({ width: 1440, height: 900 });
+  const spaces = hours.locator("input:not([type])");
+  const switchTo = admin.getByLabel("Centro de trabajo", { exact: true });
+  const other = () => switchTo.selectOption(b.centerId);
+  const home = () => button(admin, "Casos").click();
+  const closing = hours.locator('input[name=closed]');
+  await closing.fill("2028-01-12");
+  await confirmDiscard(admin, home, false);
+  assert.equal(await closing.inputValue(), "2028-01-12");
+  await confirmDiscard(admin, home, true);
+  await button(admin, "Configuración").click();
+  await hours.locator('[name=open]').fill("07:17");
+  await confirmDiscard(admin, other, false);
+  assert.equal(await hours.locator('[name=open]').inputValue(), "07:17");
+  await confirmDiscard(admin, other, true);
+  await button(admin, "Casos").waitFor();
+  await switchTo.selectOption(a.centerId);
+  await button(admin, "Casos").waitFor();
+  await button(admin, "Configuración").click();
+  const current = await call(admin, a.centerId, "agenda/catalog");
+  await proveWrite({ page: admin, button, api, firstCenter: a.centerId, otherCenter: b.centerId,
+    leave: home, saveLabel: "Guardar horario del centro", path: "agenda/catalog/schedule", readPath: "agenda/catalog",
+    prepare: () => spaces.fill("SALA EDITADA"),
+    assertValues: async () => assert.equal(await spaces.inputValue(), "SALA EDITADA"),
+    stored: async () => {
+      const latest = await call(admin, a.centerId, "agenda/catalog");
+      assert.deepEqual(latest.schedule.rooms, ["SALA EDITADA"]);
+      assert.equal(latest.scheduleVersion, (current.scheduleVersion ?? 0) + 1);
+    },
+    capture: () => capture(admin, "f52-actualizar-vista-1440", 1440),
+  });
+  await home();
+  await button(admin, "Configuración").click();
+  await spaces.waitFor();
+  assert.equal(await spaces.inputValue(), "SALA EDITADA");
   await servicesEntry.click();
   await button(admin, "Centro").click();
   const display = admin.getByLabel("Nombre del centro", { exact: false });
@@ -424,7 +466,79 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
   await button(admin, "Iniciar sesión").waitFor();
 }
 
-async function confirmDiscard(page, action, discard) {
+export async function proveWrite({ page, button, api, firstCenter, otherCenter, leave, saveLabel,
+  path, readPath, prepare, assertValues, stored, capture }) {
+  const center = page.getByLabel("Centro de trabajo", { exact: true });
+  const logout = button(page, "Cerrar sesión");
+  const actions = [leave, () => center.selectOption(otherCenter), () => logout.click()];
+  const preventsReload = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  const url = api + "/api/" + path;
+  const read = api + "/api/" + readPath;
+  await prepare();
+  assert(await preventsReload());
+  for (const action of actions) {
+    await confirmDiscard(page, action, false);
+    await assertValues();
+  }
+  const hold = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const writes = [];
+  await page.route(url, async route => {
+    writes.push(route.request().postDataJSON().requestId);
+    const reply = await route.fetch();
+    assert.equal(reply.status(), 201);
+    if (writes.length === 1) {
+      hold.resolve();
+      await resume.promise;
+      return route.abort();
+    }
+    await route.fulfill({ response: reply });
+  });
+  const paused = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  let readings = 0;
+  await page.route(read, async route => {
+    const reply = await route.fetch();
+    if (++readings === 1) {
+      paused.resolve();
+      await released.promise;
+      return route.abort();
+    }
+    await route.fulfill({ response: reply });
+  });
+  const block = async () => {
+    assert(await preventsReload());
+    for (const action of actions) await action();
+    assert.equal(await center.inputValue(), firstCenter);
+    await assertValues();
+  };
+  try {
+    await button(page, saveLabel).click();
+    await hold.promise;
+    await block();
+    resume.resolve();
+    await button(page, "Verificar operación").click();
+    await paused.promise;
+    await block();
+    released.resolve();
+    await page.getByText("Guardado; vista pendiente de actualizar.", { exact: true }).waitFor();
+    await capture();
+    await button(page, "Actualizar vista").click();
+    await page.getByText("Guardado y verificado.", { exact: true }).waitFor();
+    assert.deepEqual(writes, [writes[0], writes[0]]);
+    assert.match(writes[0], /^[a-f0-9-]{36}$/);
+    assert.equal(readings, 2);
+    assert.equal(await preventsReload(), false);
+    await stored();
+  } finally {
+    resume.resolve();
+    released.resolve();
+    await page.unroute(url);
+    await page.unroute(read);
+  }
+}
+
+export async function confirmDiscard(page, action, discard) {
   const confirm = page.waitForEvent("dialog").then(async dialog => {
     assert.equal(dialog.type(), "confirm");
     assert.match(dialog.message(), /descartar/i);

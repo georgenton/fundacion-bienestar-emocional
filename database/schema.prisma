@@ -470,6 +470,8 @@ enum CancellationParty {
 }
 
 model CenterCatalog {
+  schedule Json?
+  scheduleVersion Int @default(0)
   profile Json?
   representative Json?
   revision Int @default(0)
@@ -550,6 +552,9 @@ model ServiceTariff {
 }
 
 model Appointment {
+  roomCenterId String? @db.Uuid
+  room String?
+  @@index([serviceId, startsAt])
   id                 String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   caseId             String              @db.Uuid
   professionalId     String              @db.Uuid
