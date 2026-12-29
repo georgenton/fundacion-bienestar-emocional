@@ -3,7 +3,7 @@ import { ConflictException, NotFoundException, HttpException } from "@nestjs/com
 import { activeAccount, activeRole, centerMembershipScope } from "@fbe/access-policy";
 import { type Prisma } from "@fbe/database";
 import { choice, documentKey, flag, invalid, object, syntheticEmail, text, uuid } from "../operations/input.js";
-import { busy, civilDate, fitsCenter, type Schedule } from "./availability.js";
+import { professionalEligibility, busy, civilDate, fitsCenter, type Schedule } from "./availability.js";
 
 const digest = (fields: unknown[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 export function optionKey(center: string, service: string, professional: string) {
@@ -47,6 +47,7 @@ export async function publicSlots(db: Prisma.TransactionClient, centerId: string
   const chosen = team.find(row => optionKey(centerId, row.serviceId, row.professionalId) === option);
   if (!chosen) throw stale();
   const { professionalId, serviceId, priceMinor } = chosen;
+  const eligibleAt = await professionalEligibility(db, professionalId, now);
   const service = await db.serviceDefinition.findUniqueOrThrow({
     where: { id: serviceId, centerId }, select: { durationMinutes: true, marginMinutes: true, name: true,
       tariffs: { where: { startsAt: { lt: end } }, orderBy: { startsAt: "desc" }, select: {
@@ -78,6 +79,7 @@ export async function publicSlots(db: Prisma.TransactionClient, centerId: string
       const startsAt = new Date(+start + t * minute);
       const occupiedUntil = new Date(+startsAt + span * minute);
       if (+startsAt < +now + 12 * 60 * minute || (plan && !fitsCenter(plan, { startsAt, occupiedUntil }))) continue;
+      if (!eligibleAt(startsAt)) continue;
       if (overlaps(absences, startsAt, occupiedUntil)) continue;
       if (rooms.length && !rooms.some(code => !occupied.some(row => row.room === code &&
           row.startsAt < occupiedUntil && row.occupiedUntil > startsAt))) continue;

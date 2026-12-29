@@ -53,6 +53,14 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
   const appearance = useAppearance(`public-${slug}`);
   const [selected, setSelected] = useState<Offer>();
   const services = directory.services;
+  // The anonymous draft never leaves this center-bound component.
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!Object.keys(draft).length) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draft]);
   const [locked, setLocked] = useState(false);
   const [personIndex, setPersonIndex] = useState<number>();
   return <main className="journey-shell public-catalog" data-theme={appearance.theme}>
@@ -97,7 +105,7 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
               </label>)}
           </fieldset>
           {personIndex !== undefined && <Inquiry key={selected.professionals[personIndex]!.option}
-            slug={slug} option={selected.professionals[personIndex]!.option} choices={selected.modalities} lock={setLocked} />}
+            slug={slug} option={selected.professionals[personIndex]!.option} choices={selected.modalities} lock={setLocked} draft={draft} revise={setDraft} />}
         </article>
       </> : <>
         {!services.length && <p role="status">Por ahora no hay servicios publicados.</p>}

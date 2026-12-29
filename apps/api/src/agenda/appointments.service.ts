@@ -1,9 +1,9 @@
 import { optionKey, quoteVersion } from "./public-slots.js";
-import { checkCapacity } from "./availability.js";
+import { checkCapacity, professionalEligibility } from "./availability.js";
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeAccount, activePeriod, appointmentScope, capabilities, caseActions, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { activePeriod, appointmentScope, capabilities, caseActions, localName, localPerson, type ActorContext } from "@fbe/access-policy";
 import { CancellationParty, Prisma, centerPrisma as prisma, currentCenter, type Appointment, type AppointmentModality } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
@@ -349,13 +349,12 @@ export class AppointmentsService {
     const eligible = await db.serviceProfessional.findFirst({
       where: {
         professionalId, serviceId, enabled: true,
-        professional: {
-          AND: [activeAccount("PROFESSIONAL", now), activeAccount("PROFESSIONAL", startsAt)],
-        },
       },
       select: { priceMinor: true },
     });
-    if (!eligible) invalid("PROFESSIONAL_NOT_ELIGIBLE");
+    if (!eligible || !(await professionalEligibility(db, professionalId, now))(startsAt)) {
+      invalid("PROFESSIONAL_NOT_ELIGIBLE");
+    }
 
     const assignment = await db.caseAssignment.findFirst({
       where: {

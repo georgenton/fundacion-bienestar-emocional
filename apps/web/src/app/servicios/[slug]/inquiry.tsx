@@ -18,7 +18,8 @@ async function send<T>(slug: string, route: string, data: object): Promise<T> {
 }
 class Rejection extends Error {}
 
-export function Inquiry({ option, slug, choices, lock }: {
+export function Inquiry({ option, slug, choices, lock, draft, revise }: {
+  draft: Record<string, string>; revise: (value: Record<string, string>) => void;
   option: string; slug: string; choices: Modality[]; lock: (pending: boolean) => void;
 }) {
   const [date, setDate] = useState(() => localDay());
@@ -38,6 +39,7 @@ export function Inquiry({ option, slug, choices, lock }: {
   }, [slot, pending, outcome]);
 
   async function check(candidate?: Slot) {
+    lock(true);
     setOutcome("checking");
     setNotice("");
     try {
@@ -49,7 +51,7 @@ export function Inquiry({ option, slug, choices, lock }: {
       if (match) setKey(crypto.randomUUID());
     } catch {
       setNotice("La oferta cambió o no se pudo verificar. Revise la selección y vuelva a consultar.");
-    } finally { setOutcome("idle"); }
+    } finally { setOutcome("idle"); lock(false); }
   }
 
   if (outcome === "linkedLater") return <section role="status">
@@ -80,7 +82,12 @@ export function Inquiry({ option, slug, choices, lock }: {
     {notice && <p role="alert">{notice}</p>}
     {outcome === "checking" && <p role="status">Consultando horarios…</p>}
     {slot && !available?.trial && <p role="status">La solicitud solo se admite en el ensayo local.</p>}
-    <form hidden={!slot || !available?.trial} onChange={() => setKey(crypto.randomUUID())} onSubmit={async event => {
+    <div hidden={!slot || !available?.trial}><form onChange={event => {
+      if (pending) return;
+      const data = new FormData(event.currentTarget);
+      revise(Object.fromEntries(["type","country","number","contact","represented"].map(name => [name, String(data.get(name) ?? "")])));
+      setKey(crypto.randomUUID());
+    }} onSubmit={async event => {
       event.preventDefault();
       if (!slot || (pending && outcome !== "uncertain")) return;
       const form = new FormData(event.currentTarget);
@@ -92,6 +99,7 @@ export function Inquiry({ option, slug, choices, lock }: {
       try {
         const result = await send<{ status: string }>(slug, "inquiries", data);
         if (result.status !== "PENDING_LINK") throw new Error();
+        revise({});
         setOutcome("linkedLater");
         lock(false);
       } catch (error) {
@@ -103,7 +111,9 @@ export function Inquiry({ option, slug, choices, lock }: {
         setOutcome("idle");
         lock(false);
         if (error.message === "SELECTION_CHANGED") {
-          await check(slot);
+          setSlot(undefined);
+          await check();
+          setNotice("La tarifa o el horario cambió. Elija de nuevo y acepte el importe vigente.");
           return;
         }
         setNotice(error.message === "INQUIRY_BUSY" ? "Intente más tarde." :
@@ -112,15 +122,15 @@ export function Inquiry({ option, slug, choices, lock }: {
     }}>
       <fieldset inert={pending}>
         <legend>Datos de la persona · Ensayo</legend>
-        <label>¿Para quién es la cita?<select name="represented"><option value="self">Para mí</option>
+        <label>¿Para quién es la cita?<select name="represented" defaultValue={draft.represented ?? "self"}><option value="self">Para mí</option>
           <option value="other">Para otra persona o un menor</option></select></label>
-        <DocumentFields required />
-        <label>Correo ficticio de contacto<input type="email" name="contact" placeholder="ensayo@example.test" required autoComplete="off" /></label>
+        <DocumentFields required initial={draft} />
+        <label>Correo ficticio de contacto<input type="email" name="contact" defaultValue={draft.contact ?? ""} placeholder="ensayo@example.test" required autoComplete="off" /></label>
         <p>Solo se registra una solicitud por vincular. El centro verificará identidad y representación antes de gestionar una cita.</p>
-        <label><input type="checkbox" name="accept" key={slot?.quote} required /> Acepto la cotización de ensayo de la fecha elegida · {slot && tariffLabel(slot.amountMinor)}</label>
+        <label key={slot?.quote ?? "review"}><input type="checkbox" name="accept" required /> Acepto la cotización de ensayo de la fecha elegida · {slot && tariffLabel(slot.amountMinor)}</label>
       </fieldset>
       <button type="submit" disabled={pending && outcome !== "uncertain"}>{outcome === "uncertain" ?
         "Reconciliar solicitud" : outcome === "sending" ? "Enviando…" : "Solicitar vinculación"}</button>
-    </form>
+    </form></div>
   </section>;
 }

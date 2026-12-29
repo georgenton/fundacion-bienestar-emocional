@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useVersionedWrite } from "./versioned-write";
+import type { Navigate } from "./journey/consultation";
+import { type RefObject, useEffect, useRef, useImperativeHandle, useState } from "react";
 import { DocumentFields, readDocument } from "../document-fields";
 import { dateLabel, explain, modalities, tariffLabel, toInstant, type CaseSummary, type Catalog } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
@@ -57,9 +59,26 @@ function Inquiries({ request }: { request: Requester }) {
   </details>;
 }
 
-export function People({ request, catalog, book, canRevoke }: {
+type Leave = () => boolean;
+
+export function People({ request, catalog, book, canRevoke, guard }: {
+  guard: RefObject<Navigate | null>;
   request: Requester; catalog: Catalog; book: (caseId: string) => void; canRevoke: boolean;
 }) {
+  const gate = useRef<Leave | null>(null);
+  const creating = useRef(false);
+  const [newDirty, setNewDirty] = useState(false);
+  const synchronized = useRef(0);
+  function permit() {
+    return !creating.current && (!newDirty || window.confirm("¿Descartar el registro sin guardar?")) && (!gate.current || gate.current());
+  }
+  useImperativeHandle(guard, () => next => { if (permit()) next(); });
+  useEffect(() => {
+    if (!newDirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [newDirty]);
   const [people, setPeople] = useState<Person[]>([]);
   const [selected, setSelected] = useState("");
   const [term, setTerm] = useState("");
@@ -70,15 +89,17 @@ export function People({ request, catalog, book, canRevoke }: {
   useEffect(() => {
     const controller = new AbortController();
     request<Person[]>(`people?q=${encodeURIComponent(term)}`, undefined, controller.signal)
-      .then(setPeople).catch(error => { if (!controller.signal.aborted) setError(explain(error)); });
+      .then(rows => { if (!controller.signal.aborted) setPeople(rows); }).catch(error => { if (!controller.signal.aborted) setError(explain(error)); });
     return () => controller.abort();
   }, [request, term, revision]);
 
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
+    const ticket = ++synchronized.current;
+    setError("");
     request<PersonDetail>(`people/${selected}`, undefined, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setDetail(result); })
+      .then(result => { if (ticket === synchronized.current && !controller.signal.aborted && result.id === selected) setDetail(result); })
       .catch(error => { if (!controller.signal.aborted) setError(explain(error)); });
     return () => controller.abort();
   }, [request, selected, revision]);
@@ -104,7 +125,11 @@ export function People({ request, catalog, book, canRevoke }: {
           {people.map(item => (
             <li key={item.id}>
               <button type="button" className="person-row" aria-pressed={selected === item.id}
-                onClick={() => { setError(""); setSelected(item.id); }}>
+                onClick={() => {
+                  if (selected === item.id || !permit()) return;
+                  setNewDirty(false);
+                  setError(""); setDetail(undefined); setSelected(item.id);
+                }}>
                 <strong>{item.displayName}</strong>
                 <small>{item.contactEmail ?? "Sin correo"} · {item.userAccount ? "Cuenta vinculada" : "Sin cuenta"}</small>
               </button>
@@ -112,17 +137,22 @@ export function People({ request, catalog, book, canRevoke }: {
           ))}
         </ul>
         {!people.length && !error ? <p className="muted">Sin coincidencias.</p> : null}
-        <details className="action-details" open={!selected}>
+        <details key={selected} className="action-details" open={!selected} onChange={() => setNewDirty(true)}>
           <summary>Registrar persona</summary>
           <SubmitForm label="Guardar persona" submit={async (data, form) => {
-            const created = await request<Person>("people", {
-              displayName: field(data, "displayName"), document: readDocument(data), contactEmail: field(data, "contactEmail"),
-            });
-            form.reset();
-            setSelected(created.id);
-            setTerm("");
-            refresh();
-            return "Persona registrada sin cuenta.";
+            if (gate.current && !gate.current()) return;
+            creating.current = true;
+            try {
+              const created = await request<Person>("people", {
+                displayName: field(data, "displayName"), document: readDocument(data), contactEmail: field(data, "contactEmail"),
+              });
+              form.reset();
+              setNewDirty(false);
+              setSelected(created.id);
+              setTerm("");
+              refresh();
+              return "Persona registrada sin cuenta.";
+            } finally { creating.current = false; }
           }}>
             <DocumentFields />
             <label>Nombre de la persona<input name="displayName" autoComplete="off" minLength={3} maxLength={120} required /></label>
@@ -132,14 +162,65 @@ export function People({ request, catalog, book, canRevoke }: {
       </section>
       <section className="panel">
         {!person ? <p className="muted">{selected ? "Cargando ficha…" : "Seleccione una persona para ver su ficha."}</p> : (
-          <PersonCard key={person.id} person={person} catalog={catalog} request={request} refresh={refresh} book={book} canRevoke={canRevoke} />
+          <PersonCard key={person.id} person={person} gate={gate} accept={record => {
+            synchronized.current++;
+            setDetail(active => active?.id === record.id ? record : active);
+            setPeople(list => list.map(entry => entry.id === record.id ? record : entry));
+          }} catalog={catalog} request={request} refresh={refresh} book={book} canRevoke={canRevoke} />
         )}
       </section>
     </div>
   );
 }
 
-function PersonCard({ person, catalog, request, refresh, book, canRevoke }: {
+function AdministrativeEditor({ person, request, accept, gate }: {
+  person: PersonDetail; request: Requester; accept: (item: PersonDetail) => void;
+  gate: RefObject<Leave | null>;
+}) {
+  const [dirty, setDirty] = useState(false);
+  const write = useVersionedWrite<{ version: number }>(request, `people/${person.id}/administrative`,
+    async result => {
+      const record = await request<PersonDetail>(`people/${person.id}`);
+      if (record.id !== person.id || record.administrativeVersion < result.version) throw new Error("PERSON_NOT_RELOADED");
+      accept(record);
+      setDirty(false);
+    });
+  useImperativeHandle(gate, () => () => write.leave() &&
+    (!dirty || window.confirm("¿Descartar los cambios de la ficha administrativa?")));
+  useEffect(() => {
+    if (!dirty && !write.frozen) return;
+    const before = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", before);
+    return () => window.removeEventListener("beforeunload", before);
+  }, [dirty, write.frozen]);
+
+  return <>
+    <details className="action-details">
+      <summary>Editar ficha administrativa</summary>
+      <form key={person.administrativeVersion} autoComplete="off" onChange={() => setDirty(true)}
+        onSubmit={event => {
+          event.preventDefault();
+          if (!dirty || write.frozen) return;
+          const data = new FormData(event.currentTarget);
+          void write.save({ version: person.administrativeVersion, displayName: field(data, "displayName"),
+            contactEmail: field(data, "contactEmail"), document: readDocument(data) });
+        }}>
+        <fieldset disabled={write.frozen} className="fields">
+          <legend>Datos de contacto</legend>
+          <label>Nombre administrativo<input name="displayName" defaultValue={person.displayName} minLength={3} maxLength={120} required /></label>
+          <label>Contacto sintético<input name="contactEmail" type="email" defaultValue={person.contactEmail ?? ""} /></label>
+          {person.documentKey ? <p>Documento registrado · {person.documentKey}</p> : <DocumentFields />}
+          <button type="submit" disabled={!dirty}>Actualizar ficha</button>
+        </fieldset>
+      </form>
+    </details>
+    {(write.status || dirty) && <p role="status">{write.status || "Cambios sin guardar"}</p>}
+    {write.recovery}
+  </>;
+}
+
+function PersonCard({ person, catalog, request, refresh, book, canRevoke, gate, accept }: {
+  gate: RefObject<Leave | null>; accept: (person: PersonDetail) => void;
   person: PersonDetail; catalog: Catalog; request: Requester; refresh: () => void; book: (caseId: string) => void; canRevoke: boolean;
 }) {
   const [serviceId, setServiceId] = useState("");
@@ -148,19 +229,7 @@ function PersonCard({ person, catalog, request, refresh, book, canRevoke }: {
   return (
     <>
       <h2>{person.displayName}</h2>
-      <details className="action-details" key={person.administrativeVersion}>
-        <summary>Editar ficha administrativa</summary>
-        <SubmitForm label="Actualizar ficha" submit={async data => {
-          await request(`people/${person.id}/administrative`, { version: person.administrativeVersion,
-            displayName: field(data, "displayName"), contactEmail: field(data, "contactEmail"), document: readDocument(data) });
-          refresh();
-          return "Ficha actualizada.";
-        }}>
-          <label>Nombre administrativo<input name="displayName" defaultValue={person.displayName} minLength={3} maxLength={120} required /></label>
-          <label>Contacto sintético<input name="contactEmail" type="email" defaultValue={person.contactEmail ?? ""} /></label>
-          {person.documentKey ? <p>Documento registrado · {person.documentKey}</p> : <DocumentFields />}
-        </SubmitForm>
-      </details>
+      <AdministrativeEditor person={person} request={request} accept={accept} gate={gate} />
       {canRevoke && person.userAccount && person.membershipStatus === "ACTIVE" && <details className="action-details">
         <summary>Retirar acceso al centro</summary>
         <SubmitForm label="Confirmar retiro" submit={async () => {

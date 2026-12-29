@@ -1,3 +1,4 @@
+import { revisionWrite } from "../agenda/revision-write.js";
 import { optionKey } from "../agenda/public-slots.js";
 import { randomUUID } from "node:crypto";
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
@@ -109,20 +110,23 @@ export class PeopleCasesService {
     const document = input.document ? documentKey(input.document) : undefined;
     return agendaTransaction(async (db, now) => {
       await this.policy.requireCurrentCapability(db, actor, capability, now);
-      const where = { id, centerId: actor.centerId, archivedAt: null, synthetic: true };
-      const person = await db.person.findFirst({ where, select: { documentKey: true } });
-      if (!person) throw personNotAvailable();
-      if (document && person.documentKey && person.documentKey !== document) invalid("IDENTITY_REVIEW_REQUIRED");
-      if (document && await db.person.findFirst({ where: { centerId: actor.centerId, documentKey: document, id: { not: id } } })) {
-        throw new ConflictException({ code: "DOCUMENT_IN_USE" });
-      }
-      const result = await db.person.updateMany({
-        where: { ...where, administrativeVersion: version },
-        data: { displayName, contactEmail, documentKey: document ?? person.documentKey, administrativeVersion: { increment: 1 } },
-      });
-      if (!result.count) throw new ConflictException({ code: "PERSON_STALE" });
-      await this.policy.recordOperation(db, actor, capability, "PERSON_ADMIN_EDIT", "Person", id);
-      return { version: version + 1 };
+      return revisionWrite(db, actor, "PERSON_ADMIN_EDIT", input.requestId,
+        { id, version, displayName, contactEmail, document }, async () => {
+          const where = { id, centerId: actor.centerId, archivedAt: null, synthetic: true };
+          const person = await db.person.findFirst({ where, select: { documentKey: true } });
+          if (!person) throw personNotAvailable();
+          if (document && person.documentKey && person.documentKey !== document) invalid("IDENTITY_REVIEW_REQUIRED");
+          if (document && await db.person.findFirst({ where: { centerId: actor.centerId, documentKey: document, id: { not: id } } })) {
+            throw new ConflictException({ code: "DOCUMENT_IN_USE" });
+          }
+          const result = await db.person.updateMany({
+            where: { ...where, administrativeVersion: version },
+            data: { displayName, contactEmail, documentKey: document ?? person.documentKey, administrativeVersion: { increment: 1 } },
+          });
+          if (!result.count) throw new ConflictException({ code: "PERSON_STALE" });
+          await this.policy.recordOperation(db, actor, capability, "PERSON_ADMIN_EDIT", "Person", id);
+          return { version: version + 1 };
+        });
     });
   }
 

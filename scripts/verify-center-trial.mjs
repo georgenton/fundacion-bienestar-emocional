@@ -11,7 +11,7 @@ import { caseActions, FOUNDATION_CENTER_ID as foundation } from "@fbe/access-pol
 import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
 import { verifyCenterSetup } from "./verify-center-setup.mjs";
-import { verifyPublicPricing, verifyCatalogEditor } from "./verify-catalog.mjs";
+import { proveWrite, confirmDiscard, verifyPublicPricing, verifyCatalogEditor } from "./verify-catalog.mjs";
 import { verifyCopilot } from "./verify-copilot.mjs";
 
 const web = process.env.WEB_ORIGIN;
@@ -474,6 +474,48 @@ try {
     assert.equal((await call(desk, foundation, "booking-inquiries"))[0].represented, true);
     assert.deepEqual(await call(desk, horizon, "booking-inquiries"), []);
     await call(clinician, foundation, "booking-inquiries", undefined, 403);
+    phase = "F53-BE-01 role expiry, renewal, revoke and idempotency";
+    const teamRole = await prisma.accountRole.findFirstOrThrow({ where: {
+      accountId: shared.accountId, centerId: foundation, role: { code: "PROFESSIONAL" },
+    } });
+    const roleKey = { accountId: shared.accountId, centerId: foundation, roleId: teamRole.roleId, startsAt: teamRole.startsAt };
+    const expire = async value => {
+      const saved = await prisma.accountRole.updateMany({ where: roleKey, data: { endsAt: value } });
+      assert.equal(saved.count, 1);
+    };
+    const trySlot = async (slot, allowed) => {
+      const quoteData = hold(a, slot.startsAt, randomUUID());
+      const result = await call(desk, foundation, "agenda/appointments/quote", quoteData, allowed ? 201 : 400);
+      if (!allowed) {
+        assert.equal(result.code, "PROFESSIONAL_NOT_ELIGIBLE");
+        const rejected = await call(desk, foundation, "agenda/appointments/hold", quoteData, 400);
+        assert.equal(rejected.code, "PROFESSIONAL_NOT_ELIGIBLE");
+        const stale = await call(admin, null, site + "/inquiries",
+          { ...input, requestId: randomUUID(), quote: slot.quote }, 409);
+        assert.equal(stale.code, "SELECTION_CHANGED");
+      } else assert.equal(result.quote, slot.quote);
+    };
+    try {
+      await expire(new Date(+new Date(first.startsAt) - 86_400_000));
+      assert.deepEqual((await slots()).options, []);
+      await trySlot(first, false);
+      const middle = availability.options[Math.floor(availability.options.length / 2)];
+      await expire(new Date(middle.startsAt));
+      const visible = (await slots()).options;
+      assert.deepEqual(visible, availability.options.filter(item => item.startsAt < middle.startsAt));
+      await trySlot(first, true);
+      await trySlot(middle, false);
+      await expire(new Date(+new Date(middle.startsAt) + 1));
+      assert((await slots()).options.some(row => row.quote === middle.quote));
+      await trySlot(middle, true);
+      await expire(null);
+      await trySlot(first, true);
+      assert.deepEqual((await slots()).options, availability.options);
+      await expire(new Date());
+      await trySlot(first, false);
+      assert.deepEqual(await write(input), accepted);
+      assert.equal(await prisma.bookingInquiry.count({ where: { centerId: foundation } }), 1);
+    } finally { await expire(teamRole.endsAt); }
     const reserve = hold(a, first.startsAt, randomUUID());
     const claim = await call(desk, foundation, "agenda/appointments/hold", reserve);
     assert.equal(claim.amountMinor, first.amountMinor);
@@ -502,6 +544,75 @@ try {
     assert.equal((await call(desk, foundation, "people/" + people[0].id)).userAccount, null);
     const byKey = await call(desk, foundation, "people?q=" + encodeURIComponent("passport/ec/syn-123abc"));
     assert.deepEqual(byKey.map(row => row.id), [people[0].id]);
+    phase = "F53-UI-01 controlled administrative draft";
+    const record = await login(reception, f.name);
+    try {
+      await button(record, "Personas").click();
+      const rows = record.locator(".person-row");
+      const rowA = record.locator(".person-row").filter({ hasText: change.displayName });
+      const another = rows.filter({ hasText: "Solicitud ficticia" }).first();
+      const editor = record.getByLabel("Nombre administrativo");
+      const link = () => another.click();
+      const field = "Ensayo protegido de recepción";
+      const switchCenter = () => select(record, horizon);
+      const summary = record.locator("summary").filter({ hasText: "Editar ficha administrativa" });
+      const choose = async () => { await rowA.click(); await summary.click(); await editor.fill(field); };
+      await choose();
+      await confirmDiscard(record, link, true);
+      await record.getByRole("heading", { name: "Solicitud ficticia", exact: true }).waitFor();
+      await rowA.click();
+      await summary.click();
+      assert.equal(await editor.inputValue(), change.displayName);
+      const detail = "people/" + people[0].id;
+      await proveWrite({ page: record, button, api, firstCenter: foundation, otherCenter: horizon,
+        leave: () => button(record, "Casos").click(), saveLabel: "Actualizar ficha", path: update, readPath: detail,
+        prepare: () => editor.fill(field), assertValues: async () => assert.equal(await editor.inputValue(), field),
+        stored: async () => {
+          assert.equal((await call(desk, foundation, detail)).administrativeVersion, 2);
+          await record.getByRole("heading", { name: field, exact: true }).waitFor();
+        },
+        capture: async () => {
+          if (evidence) await record.screenshot({ path: resolve(evidence, "f53-ficha-lectura-fallida-1440.png"), fullPage: true,
+            mask: [record.locator(".workspace-title"), record.locator(".center-selector"), record.locator(".session")] });
+        },
+      });
+      // An older GET must never become the selected record, even if it arrives last.
+      await editor.fill("Prueba de descarte de ficha");
+      await confirmDiscard(record, link, false);
+      assert.equal(await editor.inputValue(), "Prueba de descarte de ficha");
+      await confirmDiscard(record, link, true);
+      await record.getByRole("heading", { name: "Solicitud ficticia", exact: true }).waitFor();
+      const slow = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const done = Promise.withResolvers();
+      await record.route(api + "/api/" + detail, async route => {
+        const response = await route.fetch();
+        slow.resolve();
+        await finish.promise;
+        await route.fulfill({ response }).catch(() => {});
+        done.resolve();
+      });
+      await record.locator(".person-row").filter({ hasText: field }).click();
+      await slow.promise;
+      await link();
+      const heading = record.getByRole("heading", { name: "Solicitud ficticia", exact: true });
+      await heading.waitFor();
+      finish.resolve();
+      await done.promise;
+      await record.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert(await heading.isVisible());
+      await summary.click();
+      await editor.fill("Centro pendiente de descarte");
+      await confirmDiscard(record, switchCenter, true);
+      await button(record, "Personas").waitFor();
+      assert.equal(await editor.count(), 0);
+      await select(record, foundation);
+      await button(record, "Personas").waitFor();
+      await record.getByRole("button", { name: new RegExp(field) }).click();
+      await summary.click();
+      assert.equal(await editor.inputValue(), field);
+    } finally { await record.context().close(); }
+    phase = "F53-UI-02 public draft, quote refresh and request replay";
     const visit = await browser.newPage({ viewport: { width: 390, height: 844 } });
     visit.setDefaultTimeout(10000);
     await visit.goto(web + "/servicios/fundacion");
@@ -513,6 +624,69 @@ try {
     await open.locator('input[name=number]').fill("0007777777");
     await open.locator('input[name=contact]').fill("turno-de-prueba@example.test");
     await open.locator('input[name=accept]').check();
+    const contactField = open.locator("input[name=contact]");
+    const approval = open.locator("input[name=accept]");
+    const selectAgain = async () => {
+      await open.locator('input[type=date]').fill(selection.date);
+      await button(visit, "Ver horarios").click();
+      await open.locator(".slot-buttons button").first().click();
+      await contactField.waitFor();
+      assert.equal(await contactField.inputValue(), "turno-de-prueba@example.test");
+      assert.equal(await open.locator("input[name=number]").inputValue(), "0007777777");
+      assert.equal(await approval.isChecked(), false);
+    };
+    await open.locator('input[type=date]').fill(localDay(15));
+    assert(await approval.isHidden());
+    await selectAgain();
+    await approval.check();
+    await button(visit, "Volver a servicios").click();
+    await button(visit, "Ver profesionales y precios").click();
+    await selectAgain();
+    await approval.check();
+
+    // Different professional options are public projections. The clock, slot,
+    // quote and write remain real. No second person's data is needed here.
+    const syntheticSecond = await browser.newPage();
+    try {
+      await syntheticSecond.route("**/api/public/catalog/fundacion", async route => {
+        const answer = await route.fetch();
+        const data = await answer.json();
+        const professionals = data.services[0].professionals;
+        professionals.push({ ...professionals[0], name: "Equipo de ensayo B",
+          option: "c".repeat(64), amountMinor: 1550 });
+        await route.fulfill({ response: answer, json: data });
+      });
+      await syntheticSecond.goto(web + "/servicios/fundacion");
+      await button(syntheticSecond, "Ver profesionales y precios").click();
+      const personas = syntheticSecond.getByRole("radio");
+      await personas.first().check();
+      const container = syntheticSecond.locator(".public-times");
+      await container.locator("input[type=date]").fill(selection.date);
+      await button(syntheticSecond, "Ver horarios").click();
+      await container.locator(".slot-buttons button").first().click();
+      await container.locator("[name=contact]").fill("profesional-ensayo@example.test");
+      await container.locator("[name=accept]").check();
+      await personas.nth(1).check();
+      await personas.first().check();
+      await container.locator("input[type=date]").fill(selection.date);
+      await button(syntheticSecond, "Ver horarios").click();
+      await container.locator(".slot-buttons button").first().click();
+      await container.locator("[name=contact]").waitFor();
+      assert.equal(await container.locator("[name=contact]").inputValue(), "profesional-ensayo@example.test");
+      assert.equal(await container.locator("[name=accept]").isChecked(), false);
+    } finally { await syntheticSecond.close(); }
+
+    const priceUpdate = async cents => call(admin, foundation, "agenda/catalog/services", { ...offerData, offer: {
+      ...offerData.offer, team: [{ professionalId: shared.accountId, priceMinor: cents }],
+    } });
+    await priceUpdate(4450);
+    await button(visit, "Solicitar vinculación").click();
+    await visit.getByRole("alert").filter({ hasText: /La tarifa o el horario cambió/ }).waitFor();
+    await selectAgain();
+    assert.equal((await slots()).options[0].amountMinor, 4450);
+    await priceUpdate(4200);
+    await selectAgain();
+    await approval.check();
     const view = await browser.newPage();
     await view.goto(web + "/servicios/fundacion");
     await button(view, "Ver profesionales y precios").click();
@@ -549,7 +723,10 @@ try {
       await route.continue();
     });
     await button(visit, "Solicitar vinculación").click();
-    await button(visit, "Reconciliar solicitud").click();
+    await button(visit, "Reconciliar solicitud").waitFor();
+    assert(await visit.getByRole("radio").first().isDisabled());
+    assert(await button(visit, "Volver a servicios").isDisabled());
+    await button(visit, "Reconciliar solicitud").dblclick();
     await visit.getByText("Solicitud pendiente de vinculación").waitFor();
     assert.equal(await prisma.bookingInquiry.count({ where: { centerId: foundation, requestId: fingerprint } }), 1);
     await visit.close();

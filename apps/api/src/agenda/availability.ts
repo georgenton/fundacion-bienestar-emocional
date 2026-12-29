@@ -1,3 +1,4 @@
+import { centerMembershipScope } from "@fbe/access-policy";
 import { ConflictException } from "@nestjs/common";
 import { currentCenter, type AppointmentModality, type Prisma } from "@fbe/database";
 import { integer, invalid, object, text } from "../operations/input.js";
@@ -38,6 +39,22 @@ export function parseSchedule(body: unknown) {
   });
   if (new Set(rooms).size !== rooms.length || new Set(closed).size !== closed.length) invalid();
   return { hours, rooms, closed, step: integer(input.step, 5, 120) };
+}
+
+
+// Both projections use the same center-scoped grant windows. A renewal may cover
+// the appointment even when the grant that authorizes today's query has expired.
+export async function professionalEligibility(db: Prisma.TransactionClient, professionalId: string, now: Date) {
+  const periods = await db.accountRole.findMany({
+    where: { centerId: currentCenter(), accountId: professionalId, role: { code: "PROFESSIONAL" },
+      account: { status: "ACTIVE" }, membership: { ...centerMembershipScope(), person: { synthetic: true, archivedAt: null } } },
+    select: { startsAt: true, endsAt: true },
+  });
+  function activeAt(when: Date) {
+    return periods.some(period => period.startsAt <= when && (!period.endsAt || period.endsAt > when));
+  }
+  const active = activeAt(now);
+  return (start: Date) => active && activeAt(start);
 }
 
 // Only Ecuador continental is enabled (UTC-05:00, no clock changes in the booking horizon).
