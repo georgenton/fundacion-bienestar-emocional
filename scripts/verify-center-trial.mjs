@@ -327,6 +327,14 @@ try {
     { version: b.booking.version, party: "PATIENT", reason: "Ensayo sintético", requestId: randomUUID() }, 404);
   await assert.rejects(prisma.appointment.update({ where: { id: a.booking.id }, data: { serviceId: b.service.id } }), /CENTER_RELATION_INVALID|check constraint/i);
 
+  const snapshotForAudit = async (page, name, width) => {
+    if (!evidence) return;
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await page.screenshot({ path: resolve(evidence, name + "-" + width + ".png"), fullPage: true,
+      mask: [page.locator(".workspace-title, .center-selector, .session, .center-identity, .person-list, .record input")] });
+  };
+
   {
     phase = "weekly hours, closure, real interval and last quota race";
     const path = "agenda/catalog/schedule";
@@ -378,6 +386,57 @@ try {
     const confirmed = await call(desk, foundation, `agenda/appointments/${second.id}/confirm`,
       { version: second.version, requestId: randomUUID() });
     assert.equal(confirmed.status, "CONFIRMED");
+    phase = "B2 calendar, day, week, list, closure, block and full interval";
+    const planner = await login(reception, f.name);
+    await button(planner, "Citas").click();
+    const agenda = planner.locator("section.agenda");
+    await agenda.getByLabel("Fecha de la agenda").fill(testDay);
+    const matrix = agenda.locator(".agenda-matrix");
+    const target = agenda.locator("#booking-" + confirmed.id);
+    const appointment = matrix.locator('.slot-entry[data-state="CONFIRMED"]').first();
+    await appointment.click();
+    assert(await target.evaluate(element => element === document.activeElement));
+    await agenda.getByLabel("Filtrar por profesional").selectOption(shared.accountId);
+    await agenda.getByRole("combobox", { name: "Vista", exact: true }).selectOption("7");
+    await matrix.locator("thead button").first().waitFor();
+    assert.equal(await matrix.locator("thead th").count(), 8);
+    await matrix.locator('.slot-entry[data-state="CONFIRMED"]').first().waitFor();
+    await agenda.getByRole("combobox", { name: "Consultorio", exact: true }).selectOption("SALA 1");
+    await appointment.waitFor({ state: "detached" });
+    await agenda.getByRole("combobox", { name: "Consultorio", exact: true }).selectOption("");
+    await appointment.waitFor();
+    for (const width of [1440, 390, 320]) {
+      await planner.setViewportSize({ width, height: 900 });
+      await matrix.locator(".slot-entry").first().scrollIntoViewIfNeeded();
+      assert(await planner.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      if (evidence) await planner.screenshot({ path: resolve(evidence, "agenda-semana-" + width + ".png"),
+        mask: [planner.locator(".session, .center-selector, .workspace-title")] });
+    }
+    await planner.setViewportSize({ width: 1440, height: 900 });
+    await matrix.locator("thead button").first().click();
+    await agenda.getByRole("region", { name: "Calendario diario" }).waitFor();
+    await agenda.getByText(/Bloquear horarios · /).click();
+    await agenda.getByText("Registrar ausencia", { exact: true }).click();
+    await agenda.getByLabel("Inicio de la ausencia").fill(testDay + "T10:00");
+    await agenda.getByLabel("Fin de la ausencia").fill(testDay + "T14:00");
+    await button(agenda, "Guardar ausencia").click();
+    await agenda.getByText("Citas que requieren resolución", { exact: true }).waitFor();
+    await matrix.getByText(/Bloqueo · /).first().waitFor();
+    assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: confirmed.id } })).status, "CONFIRMED");
+    assert.equal((await trial(a, at(testDay, "10:00"))).code, "PROFESSIONAL_ABSENT");
+    await snapshotForAudit(planner, "agenda-bloqueo", 1440);
+    await button(agenda, "Retirar ausencia").first().click();
+    await matrix.getByText(/Bloqueo · /).first().waitFor({ state: "detached" });
+    await agenda.getByRole("combobox", { name: "Vista", exact: true }).selectOption("list");
+    await target.waitFor();
+    await matrix.waitFor({ state: "detached" });
+    await agenda.getByLabel("Estado de la cita").selectOption("CANCELLED");
+    await target.waitFor({ state: "detached" });
+    await button(agenda, "Quitar filtros").click();
+    await target.waitFor();
+    await snapshotForAudit(planner, "agenda-lista", 390);
+    await planner.close();
+
     const move = { version: confirmed.version, professionalId: shared.accountId, reason: "Ensayo controlado de cupo" };
     const moved = await call(desk, foundation, `agenda/appointments/${confirmed.id}/reschedule`,
       { ...move, requestId: randomUUID(), startsAt: at(testDay, "15:00") });
@@ -792,13 +851,7 @@ try {
     assert.deepEqual(await write(input), accepted);
     assert.equal((await call(desk, foundation, "booking-inquiries")).find(row => row.requestId === input.requestId).amountMinor, 4200);
 
-    const snapshotForAudit = async (page, name, width) => {
-      if (!evidence) return;
-      await page.setViewportSize({ width, height: 900 });
-      await page.evaluate(async () => { await document.fonts.ready; });
-      await page.screenshot({ path: resolve(evidence, name + "-" + width + ".png"), fullPage: true,
-        mask: [page.locator(".workspace-title, .center-selector, .session, .center-identity, .person-list, .record input")] });
-    };
+
     phase = "B2 review, held quote, ledger reconciliation, late approval and free care";
     const care = await call(desk, foundation, "cases", { personId: people[0].id, serviceId: a.service.id,
       modality: selection.modality, administrativeOnly: true });
