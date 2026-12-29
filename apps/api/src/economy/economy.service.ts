@@ -50,6 +50,12 @@ async function auditedFinance<T>(actor: ActorContext, action: string, resourceTy
   }
 }
 
+async function trialState(db: Prisma.TransactionClient, obligationId: string) {
+  const last = await db.trialPayment.findFirst({ where: { obligationId }, orderBy: { createdAt: "desc" },
+    select: { state: true } });
+  return last?.state;
+}
+
 async function scopedPayer(db: Prisma.TransactionClient, actor: ActorContext, now: Date, obligationId: string) {
   if (!actor.roleCodes.includes("PATIENT") ||
       !await db.userAccount.findFirst({ where: { id: actor.accountId, ...activeAccount("PATIENT", now) } })) return false;
@@ -92,7 +98,8 @@ export class EconomyService {
         if (!staff && !await portalPatient(db, actor, appointment.caseId, now)) continue;
         const leaf = await currentBooking(db, appointmentId);
         const target = await checkout(db, id, now);
-        rows.push({ id, ...(target && { status: target.status, live: target.live, holdExpiresAt: target.holdExpiresAt,
+        rows.push({ id, ...(target && { ...(!staff && target.payerId === actor.personId && { trial: await trialState(db, id) }),
+          status: target.status, canPay: staff || target.payerId === actor.personId, live: target.live, holdExpiresAt: target.holdExpiresAt,
           ...(staff && { payerId: target.payerId, attempts: await db.trialPayment.findMany({
             where: { obligationId: id }, orderBy: { createdAt: "desc" },
           }) }) }), appointmentId: leaf.id, startsAt: leaf.startsAt, referenceCode: appointment.careCase.referenceCode,
@@ -109,7 +116,7 @@ export class EconomyService {
         for (const { id } of scoped) {
           if (!await scopedPayer(db, actor, now, id)) continue;
           const target = await checkout(db, id, now);
-          charges.push({ id, live: !!target?.live, ...await balance(db, id) });
+          charges.push({ id, live: !!target?.live, trial: await trialState(db, id), ...await balance(db, id) });
           visibleObligations.add(id);
         }
       }
@@ -162,7 +169,10 @@ export class EconomyService {
     const patientDeclaration = action === "DECLARE" && !actor.capabilities.includes(register);
     const fingerprint = createHash("sha256").update(JSON.stringify(Object.keys(input).sort().map(field => [field, input[field]]))).digest("hex");
     return auditedFinance(actor, `FINANCE_${action}`, "FinanceCommand", key, () => agendaTransaction(async (db, now) => {
-      if (patientDeclaration) {
+      const trialPayer = action === "TRIAL_START" && !actor.capabilities.includes(register);
+      if (trialPayer) {
+        if (!await scopedPayer(db, actor, now, uuid(input.obligationId))) unavailable();
+      } else if (patientDeclaration) {
         if (input.kind !== "PAYMENT" || input.payerId !== undefined ||
             (!await scopedPayer(db, actor, now, uuid(input.obligationId)) &&
               !await portalPatient(db, actor, await this.caseFor(db, uuid(input.obligationId)), now))) unavailable();

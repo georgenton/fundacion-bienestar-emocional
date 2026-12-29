@@ -8,7 +8,7 @@ import type { Obligation, Receipt } from "../economy";
 import { downloadEvidence, readEvidence } from "../payment-evidence";
 import { dollarCents } from "./money";
 
-export type PatientEconomy = { obligations: Obligation[]; receipts: Receipt[] };
+export type PatientEconomy = { charges?: Pick<Obligation, "id" | "currency" | "dueMinor" | "live" | "trial">[]; obligations: Obligation[]; receipts: Receipt[] };
 
 const amountDisplay = new Intl.NumberFormat("es-EC", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const portalMoney = (cents: number, currency: string) => `${currency} ${amountDisplay.format(cents / 100)}`;
@@ -27,14 +27,19 @@ export function PatientAccount({ value, error, appointmentId, request, refresh, 
   const [formError, setFormError] = useState("");
   const [sentId, setSentId] = useState("");
   const inFlight = useRef(false);
-  const obligations = value?.obligations ?? [];
+  const simulation = useAction();
+  const attempts = useRef(new Map<string,string>());
+  const obligations: Obligation[] = [...(value?.obligations ?? []), ...(value?.charges ?? []).map((charge, i) => ({
+    ...charge, serviceName: "Cobro autorizado " + (i + 1), startsAt: "", referenceCode: "", appointmentId: "",
+    amountMinor: charge.dueMinor, solidarityMinor: 0, appliedMinor: 0,
+  }))];
   const obligation = obligations.find(item => item.id === selected) ?? (formOpen ? undefined
     : obligations.find(item => item.appointmentId === appointmentId) ?? obligations[0]);
   const receipts = value?.receipts.filter(item => item.obligationId === obligation?.id) ?? [];
 
   async function declare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!obligation || inFlight.current || error) return;
+    if (!obligation || obligation.canPay === false || obligation.live === false || inFlight.current || error) return;
 
     const amountMinor = dollarCents(dollars);
     const enteredReference = reference.trim().toUpperCase();
@@ -99,12 +104,27 @@ export function PatientAccount({ value, error, appointmentId, request, refresh, 
           setDollars("");
           setReference("");
         }}>
-          {obligations.map(item => <option value={item.id} key={item.id}>{dateLabel(item.startsAt)} · {item.serviceName}</option>)}
+          {obligations.map(item => <option value={item.id} key={item.id}>{item.startsAt && dateLabel(item.startsAt) + " · "}{item.serviceName}</option>)}
         </select>
       </label>}
-      <Balance obligation={obligation} />
+      {obligation.startsAt ? <Balance obligation={obligation} /> :
+        <section className="patient-card"><h3>{obligation.serviceName}</h3>
+          <p>Saldo {portalMoney(obligation.dueMinor, obligation.currency)} · Solo gestión de pagos.</p></section>}
+      {obligation.status === "HELD" && <p role="status">Apartado hasta {dateLabel(obligation.holdExpiresAt!)} · Confirmación pendiente.</p>}
+      {obligation.live === false && <p>El apartado terminó. Consulte a recepción sobre cualquier pago pendiente.</p>}
       {receipts.map(row => <PaymentReceipt key={row.id} receipt={row} obligation={obligation} request={request} refresh={refresh} />)}
-      {!formOpen && <button type="button" className="patient-button primary wide" onClick={() => {
+      {obligation.trial === "UNKNOWN" && <p role="status">Pago de prueba pendiente de conciliación. Actualice el saldo antes de reintentar.</p>}
+      {obligation.trial === "DECLINED" && <p>Intento rechazado. Puede iniciar otro pago de prueba.</p>}
+      {simulation.feedback}
+      {obligation.live && obligation.canPay !== false && obligation.dueMinor > 0 && obligation.trial !== "UNKNOWN" &&
+        <button className="patient-button quiet" type="button" disabled={busy || simulation.busy} onClick={() => void simulation.run(async () => {
+          const requestId = attempts.current.get(obligation.id) ?? crypto.randomUUID();
+          attempts.current.set(obligation.id, requestId);
+          await request("economy/commands", { action: "TRIAL_START", obligationId: obligation.id, requestId });
+          attempts.current.delete(obligation.id);
+          refresh();
+        })}>Solicitar simulación de pago</button>}
+      {!formOpen && obligation.canPay !== false && obligation.live !== false && (!obligation.status || obligation.dueMinor > 0) && <button type="button" className="patient-button primary wide" onClick={() => {
         setSelected(obligation.id);
         setFormOpen(true);
       }}>Declarar un pago</button>}
@@ -151,7 +171,7 @@ function PaymentReceipt({ receipt, obligation, request, refresh }: {
   const attempted = useRef(new Map<string, string>());
   const appliedHere = receipt.applications.filter(row => row.obligationId === obligation.id)
     .reduce((sum, row) => sum + row.amountMinor - row.refundedMinor, 0);
-  const status = !receipt.verifiedAt ? waiting
+  const status = receipt.rejectedAt ? "Pago rechazado · Declare otra referencia" : !receipt.verifiedAt ? waiting
     : receipt.refundedMinor === receipt.amountMinor ? "Pago devuelto"
     : receipt.refundedMinor > 0 ? "Pago con devolución parcial"
     : receipt.appliedMinor === 0 ? "Pago verificado · pendiente de aplicación"
@@ -170,7 +190,7 @@ function PaymentReceipt({ receipt, obligation, request, refresh }: {
       disabled={action.busy} onClick={() => void action.run(() => downloadEvidence(request, file.id))}>
       Descargar {file.title.toLowerCase()}
     </button>)}
-    {!receipt.verifiedAt && <details>
+    {!receipt.verifiedAt && !receipt.rejectedAt && <details>
       <summary>Subir comprobante de prueba</summary>
       <form onSubmit={onForm(values => void action.run(async () => {
         const file = await readEvidence(values.get("file"));

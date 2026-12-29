@@ -26,11 +26,133 @@ function accessLabel(person: PersonDetail) {
 }
 
 type Inquiry = {
+  serviceId?: string; professionalId?: string;
+  review: null | { patientId: string | null; caseId: string | null; appointment: Held | null };
   requestId: string; startsAt: string; amountMinor: number; represented: boolean; service: string;
   documentKey: string; email: string; modality: keyof typeof modalities;
 };
 
-function Inquiries({ request }: { request: Requester }) {
+type Held = { id: string; version: number; startsAt: string; holdExpiresAt: string | null; status: string; amountMinor: number };
+type Slot = { startsAt: string; amountMinor: number; quote: string };
+
+function Review({ row, person, request, refresh }: {
+  row: Inquiry; person?: PersonDetail | undefined; request: Requester; refresh: () => Promise<void>;
+}) {
+  const [slots, setSlots] = useState<Slot[]>();
+  const key = useRef({ parameters: "", requestId: "" });
+  const record = row.review;
+  const [serviceNow, setServiceNow] = useState(Date.now);
+  useEffect(() => {
+    if (!record?.appointment?.holdExpiresAt) return;
+    const timer = setTimeout(() => setServiceNow(Date.now()), Math.max(0, Date.parse(record.appointment.holdExpiresAt) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [record]);
+  const appointment = record?.appointment;
+  const root = "booking-inquiries/" + row.requestId;
+  async function send(path: string, body: object) {
+    const parameters = JSON.stringify([path, body]);
+    if (key.current.parameters !== parameters) key.current = { parameters, requestId: crypto.randomUUID() };
+    await request(path, { ...body, requestId: key.current.requestId });
+    await refresh();
+    key.current.parameters = "";
+    return "Resultado comprobado en la bandeja.";
+  }
+
+  if (!record) {
+    const cases = person?.cases.filter(item => item.status === "OPEN" && item.serviceId === row.serviceId && item.modality === row.modality);
+    return <>
+      <p>{row.represented ? "Representación pendiente de verificar" : "Identidad pendiente de verificar"}</p>
+      <p>Busque la ficha o regístrela debajo. Abra un caso administrativo y asigne al profesional si corresponde.</p>
+      {person && person.documentKey === row.documentKey ? <>
+        <strong>Ficha seleccionada · {person.displayName}</strong>
+        {!cases?.length ? <p>Falta un caso abierto con este servicio y modalidad.</p> :
+          <SubmitForm label="Verificar y vincular" submit={data => send(root + "/review", { decision: "LINK",
+            caseId: field(data, "caseId"), patientId: person.id, payerId: field(data, "payer"),
+            applicantId: row.represented ? field(data, "applicant") : person.id,
+            identityVerified: data.has("identity"), representationVerified: data.has("representation"), payerVerified: data.has("authorised"),
+          })}>
+            <label>Caso administrativo<select name="caseId" required>{cases.map(item =>
+              <option key={item.id} value={item.id}>{item.referenceCode}</option>)}</select></label>
+            {row.represented && <Party name="applicant" title="Solicitante" request={request} />}
+            <Party name="payer" title="Pagador" request={request} />
+            <label className="check"><input type="checkbox" name="identity" required />Verifiqué documento e identidad del solicitante y del paciente.</label>
+            {row.represented && <label className="check"><input type="checkbox" name="representation" required />Acredité la representación para este trámite.</label>}
+            <label className="check"><input type="checkbox" name="authorised" required />Verifiqué al pagador y su autorización para ver este cobro.</label>
+          </SubmitForm>}
+      </> : <p>Seleccione la ficha del paciente que verificó con este documento.</p>}
+      <details><summary>Archivar solicitud</summary>
+        <SubmitForm label="Archivar sin vincular" submit={() => send(root + "/review", { decision: "ARCHIVE" })}>
+          <label><input type="checkbox" required />Cerrar esta solicitud sin reservar.</label>
+        </SubmitForm>
+      </details>
+    </>;
+  }
+  if (!record.caseId) return <p>Archivada</p>;
+  if (appointment) {
+    const expired = appointment.status === "HELD" && Date.parse(appointment.holdExpiresAt!) <= serviceNow;
+    const free = appointment.amountMinor === 0;
+    return <>
+      <p>{dateLabel(appointment.startsAt)} · {free ? "Sin costo" : tariffLabel(appointment.amountMinor)}</p>
+      {appointment.status === "HELD" && !expired ? <>
+        <p>Apartada hasta {dateLabel(appointment.holdExpiresAt!)}. {free
+          ? "Pendiente de validación administrativa." : "Revise el saldo en Cobros. Se confirma al cubrir el saldo y verificar la disponibilidad."}</p>
+        <SubmitForm label="Confirmar cita" submit={data => send("agenda/appointments/" + appointment.id + "/confirm",
+          { version: appointment.version, freeApproved: data.has("approve") })}>
+          {free && <label className="check"><input type="checkbox" required name="approve" />Validé la gratuidad.</label>}
+        </SubmitForm>
+      </> : <p>{expired || appointment.status === "EXPIRED" ? "Apartado vencido. Revise los pagos en Cobros." :
+          appointment.status === "CONFIRMED" ? "Cita confirmada" : "Consulte el cambio en Citas y revise la conciliación."}</p>}
+    </>;
+  }
+  return <>
+    <p>Identidad verificada · Sin apartado. Compruebe la fecha y ofrezca otra hora si hace falta.</p>
+    <SubmitForm label="Consultar alternativas" submit={async data => {
+      setSlots(undefined);
+      const result = await request<Slot[]>(root + "/slots?date=" + field(data, "date"));
+      setSlots(result);
+    }}>
+      <label>Fecha local<input type="date" name="date" required onChange={() => setSlots(undefined)}
+        defaultValue={new Date(Date.parse(row.startsAt) - 5 * 3600000).toISOString().slice(0,10)} /></label>
+    </SubmitForm>
+    {slots && (slots.length ? <SubmitForm key={slots[0]!.quote} label="Apartar hasta 10 minutos" submit={data => {
+      const selected = slots.find(slot => slot.quote === field(data, "quote"))!;
+      return send("agenda/appointments/hold", { caseId: record.caseId, inquiryId: row.requestId,
+        professionalId: row.professionalId, quote: selected.quote, startsAt: selected.startsAt, acceptedByApplicant: true });
+    }}>
+      <label>Hora y cotización vigentes<select name="quote" required defaultValue="" onChange={event => {
+        const check = event.currentTarget.form?.elements.namedItem("accept") as HTMLInputElement;
+        check.checked = false;
+      }}><option value="">Seleccione la hora aceptada</option>{slots.map(slot =>
+        <option key={slot.quote} value={slot.quote}>{dateLabel(slot.startsAt)} · {tariffLabel(slot.amountMinor)}</option>)}</select></label>
+      <label className="check"><input type="checkbox" name="accept" required />El solicitante aceptó la hora y el importe vigentes. El apartado vence aunque se esté revisando el pago.</label>
+    </SubmitForm> : <p>Sin horas disponibles. Consulte otra fecha.</p>)}
+  </>;
+}
+
+function Party({ name, title, request }: { name: string; title: string; request: Requester }) {
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<Person[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const pending = new AbortController();
+    setMatches([]); setError("");
+    const timer = setTimeout(() => {
+      request<Person[]>("people?q=" + encodeURIComponent(query), undefined, pending.signal)
+        .then(items => { if (!pending.signal.aborted) setMatches(items); })
+        .catch(error => { if (!pending.signal.aborted) setError(explain(error)); });
+    }, 250);
+    return () => { clearTimeout(timer); pending.abort(); };
+  }, [query, request]);
+  return <div>
+    <label>Buscar por nombre o documento · {title}<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    {error && <p role="alert">{error}</p>}
+    <label>{title}<select name={name} required defaultValue=""><option value="">Seleccione ficha verificada</option>
+      {matches.map(item => <option key={item.id} value={item.id}>{item.displayName} · {item.documentKey}</option>)}
+    </select></label>
+  </div>;
+}
+
+function Inquiries({ request, person }: { request: Requester; person?: PersonDetail | undefined }) {
   const [rows, setRows] = useState<Inquiry[]>();
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
@@ -47,14 +169,15 @@ function Inquiries({ request }: { request: Requester }) {
     setError("");
     setOpen(event.currentTarget.open);
   }}>
-    <summary>Solicitudes del portal · Por vincular</summary>
+    <summary>Solicitudes del portal · Por vincular y revisadas</summary>
     <p>Últimas 50 del centro. Verifique identidad, representación, caso y condiciones antes de apartar una hora.</p>
     {error ? <p role="alert">{error}</p> : !rows ? <p role="status">Consultando…</p> :
       !rows.length ? <p>Sin solicitudes.</p> : rows.map(row => <article className="record" key={row.requestId}>
         <strong>{row.service} · {dateLabel(row.startsAt)}</strong>
         <p>{modalities[row.modality]} · Cotización de ensayo {tariffLabel(row.amountMinor)}</p>
         <p>{row.documentKey} · {row.email}</p>
-        <p>{row.represented ? "Representación pendiente de verificar" : "Identidad pendiente de verificar"}</p>
+        <Review key={row.requestId + (row.review?.caseId ?? "") + (person?.id ?? "")} request={request} person={person} row={row}
+          refresh={async () => setRows(await request<Inquiry[]>("booking-inquiries"))} />
       </article>)}
   </details>;
 }
@@ -110,8 +233,8 @@ export function People({ request, catalog, book, canRevoke, guard }: {
   return (
     <div className="people-layout">
       <section className="panel">
-        <h2>Personas</h2>
-        <Inquiries request={request} />
+        <h2>Pacientes</h2>
+        <Inquiries request={request} person={person} />
         <form role="search" className="search-form" onSubmit={event => {
           event.preventDefault();
           setError("");
@@ -262,12 +385,13 @@ function PersonCard({ person, catalog, request, refresh, book, canRevoke, gate, 
       <details className="action-details">
         <summary>Abrir caso individual</summary>
         <SubmitForm label="Abrir caso" submit={async (data, form) => {
-          await request("cases", { personId: person.id, serviceId, modality: field(data, "modality") });
+          await request("cases", { personId: person.id, serviceId, modality: field(data, "modality"), administrativeOnly: data.has("administrativeOnly") });
           form.reset();
           setServiceId("");
           refresh();
           return "Caso abierto.";
         }}>
+          <label className="check"><input type="checkbox" name="administrativeOnly" />Solo gestión administrativa de solicitud, sin acceso al portal</label>
           <label>Servicio<select name="serviceId" value={serviceId} required onChange={event => setServiceId(event.target.value)}>
             <ServiceOptions services={services} />
           </select></label>
