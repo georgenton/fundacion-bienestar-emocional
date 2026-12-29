@@ -349,6 +349,10 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await page.keyboard.press("Enter");
   await page.getByText(/26[.,]25/).waitFor();
   const choice = page.getByRole("radio").filter({ visible: true }).first();
+  assert(await page.locator("#catalog-title").evaluate(el => document.activeElement === el));
+  await choice.focus();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert(await choice.evaluate(el => document.activeElement === el));
   await choice.press("Space");
   await page.locator('.catalog-options input[type="radio"]:checked').waitFor();
   assert(await choice.isChecked());

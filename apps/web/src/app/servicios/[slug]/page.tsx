@@ -1,7 +1,7 @@
 "use client";
 
 import { Inquiry } from "./inquiry";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { apiBaseUrl } from "../../../lib/auth-client";
 import { modalities, tariffLabel, type Modality } from "../../../lib/operations";
@@ -53,6 +53,13 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
   const appearance = useAppearance(`public-${slug}`);
   const [selected, setSelected] = useState<Offer>();
   const services = directory.services;
+  const returnTo = useRef<string | null>(null);
+  // Move focus as the new step mounts. A later animation frame could steal
+  // Space from the professional option a keyboard user just focused.
+  useLayoutEffect(() => {
+    if (selected) document.getElementById("catalog-title")?.focus();
+    else if (returnTo.current) document.getElementById(returnTo.current)?.focus();
+  }, [selected]);
   // The anonymous draft never leaves this center-bound component.
   const [draft, setDraft] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -87,8 +94,8 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
       {!selected && services.length > 0 && <p>Elija el tipo de consulta que necesita.</p>}
       {selected ? <>
         <button className="secondary" disabled={locked} onClick={() => {
+          returnTo.current = "option-" + services.indexOf(selected);
           setSelected(undefined);
-          requestAnimationFrame(() => document.getElementById(`option-${services.indexOf(selected)}`)?.focus());
         }}>Volver a servicios</button>
         <article>
           <h2>{selected.name}</h2>
@@ -121,7 +128,6 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
             <button id={`option-${index}`} onClick={() => {
               setPersonIndex(service.professionals.length === 1 ? 0 : undefined);
               setSelected(service);
-              requestAnimationFrame(() => document.getElementById("catalog-title")?.focus());
             }}>Ver profesionales y precios</button>
           </div>
         </article>)}
