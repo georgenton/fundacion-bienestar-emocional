@@ -236,7 +236,7 @@ try {
   assert.equal(await patient.getByRole("button", { name: "Verificar referencia", exact: true }).count(), 0);
 
   phase = "verificación, aplicación y saldo final";
-  await button(finance, "Economía").click();
+  await button(finance, "Cobros").click();
   const item = finance.locator("article").filter({ hasText: sent[0].reference });
   await item.getByRole("checkbox").check();
   await submit(item, finance, "Verificar referencia", "economy/commands");

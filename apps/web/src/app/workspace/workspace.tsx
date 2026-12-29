@@ -226,10 +226,15 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   return <AdminShell name={name} brand={brand} foundation={center.slug === "fundacion"} accountId={scope.accountId}
     links={links} pane={pane} selector={selector} publicSlug={catalog.published ? center.slug : undefined}
     signOut={() => navigate(signOut)} select={id => {
-      const target = links.find(([key]) => key === (id === "hours" ? "catalog" : id));
+      const anchor = new Map([["hours", "center-hours"], ["closures", "closures"], ["rooms", "rooms"]]).get(id);
+      const target = links.find(([key]) => key === (anchor ? "catalog" : id));
       if (!target) return;
-      if (target[0] !== pane) navigate(() => void selectPane(target[0]));
-      if (id === "hours") requestAnimationFrame(() => document.getElementById("professional-hours")?.focus());
+      const go = () => {
+        if (target[0] !== pane) void selectPane(target[0]);
+        if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.focus());
+      };
+      if (target[0] !== pane) navigate(go);
+      else go();
     }}>
     {content}
   </AdminShell>;

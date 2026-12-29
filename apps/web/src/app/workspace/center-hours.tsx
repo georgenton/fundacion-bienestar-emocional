@@ -54,7 +54,7 @@ export function CenterHours({ catalog, request, reload, protection }: {
   }
 
   return <section className="panel calendar-settings">
-    <h2>Horario del centro</h2>
+    <h2 id="center-hours" tabIndex={-1}>Horario del centro</h2>
     <p>Hora de Ecuador continental. Cada jornada admite varios tramos. Un cierre prevalece sobre cualquier horario.
       La consulta y su margen deben caber en un mismo tramo del centro y del profesional.</p>
     {!version && <p role="status">Mientras no registre el horario del centro rigen los horarios profesionales existentes.</p>}
@@ -88,6 +88,7 @@ export function CenterHours({ catalog, request, reload, protection }: {
         setClosure(false);
         if (!schedule.closed.includes(date)) edit({ closed: [...schedule.closed, date].sort() });
       }}>
+        <h3 id="closures" tabIndex={-1}>Días no laborables</h3>
         <label>Día no laborable<input type="date" required name="closed" /></label>
         <button type="submit" className="secondary">Añadir cierre</button>
       </form>
@@ -95,6 +96,7 @@ export function CenterHours({ catalog, request, reload, protection }: {
         onClick={() => edit({ closed: schedule.closed.filter(item => item !== day) })}>Retirar cierre {day}</button>)}
       <label>Frecuencia de inicios del portal (minutos)<input type="number" min={5} max={120} value={schedule.step || ""}
         onChange={event => edit({ step: Number(event.target.value) })} /></label>
+      <h3 id="rooms" tabIndex={-1}>Consultorios</h3>
       <label>Consultorios (códigos separados por comas)<input key={version} defaultValue={schedule.rooms.join(", ")}
         onChange={event => edit({ rooms: event.target.value.split(",").map(room => room.trim()).filter(Boolean) })} /></label>
       <small>Deje el campo vacío para desactivar. Use códigos como SALA 1. Una sesión presencial ocupa una sola sala más su margen.</small>

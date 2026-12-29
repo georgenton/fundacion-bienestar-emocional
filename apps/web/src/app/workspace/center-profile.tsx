@@ -75,7 +75,11 @@ export function CenterProfile({ request, slug, brand, section, guard }: {
             {input("name", "Nombre del centro", 100, 3)}
             {input("legalName", "Razón social", 120)}
             {input("taxId", "RUC de prueba", 13)}
-            {input("specialty", "Especialidad", 100, 2)}
+            <label>Especialidad<input name="specialty" list="specialty-list" required minLength={2} maxLength={100}
+              defaultValue={String(data?.specialty ?? "")} /></label>
+            <datalist id="specialty-list">
+              <option value="Psicología clínica" /><option value="Psiquiatría" /><option value="Psicología educativa" />
+            </datalist>
             {input("interests", "Subespecialidades", 220)}
             <label>Marca<select name="mark" defaultValue={data?.monogram ? "INITIALS" : "BRAND"}>
               <option value="BRAND">Marca existente del centro</option><option value="INITIALS">Iniciales del nombre</option>

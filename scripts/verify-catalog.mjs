@@ -159,8 +159,11 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   }
   await button(admin, "Institucional").click();
   await admin.setViewportSize({ width: 1440, height: 900 });
-  await button(admin, "Horario laboral").click();
-  await admin.locator("#professional-hours:focus").waitFor();
+  for (const [name, id] of [["Días no laborables","closures"],["Consultorios","rooms"],["Horario laboral","center-hours"]]) {
+    await button(admin, name).click();
+    await admin.waitForFunction(id => document.activeElement?.id === id, id);
+  }
+  await admin.locator("#professional-hours").waitFor();
   const hours = admin.locator(".calendar-settings");
   await hours.getByRole("heading", { name: "Horario del centro" }).waitFor();
   await button(admin, "Añadir tramo").click();
@@ -252,8 +255,7 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await button(admin, "+ Nuevo servicio").click();
   await admin.getByLabel("Nombre del servicio").fill(name);
   await admin.getByLabel("Descripción pública").fill("Prueba");
-  admin.once("dialog", dialog => dialog.dismiss());
-  await button(admin, "← Regresar").click();
+  await serviceDecision(admin, () => button(admin, "← Regresar").click(), false);
   assert.equal(await admin.getByLabel("Nombre del servicio").inputValue(), name);
   await admin.getByLabel("Descripción pública").fill("Sesión individual en consultorio. Ejemplo ficticio.");
   await admin.getByLabel("Precio por sesión (USD)").fill("32,50");
@@ -296,7 +298,7 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   assert.equal(service.quotaPeriod, "WEEK");
   assert.equal(service.quotaCount, 2);
   assert.equal(service.tariffs.length, 1);
-  await confirmDiscard(admin, () => button(admin, "← Regresar").click(), true);
+  await serviceDecision(admin, () => button(admin, "← Regresar").click(), true);
   await admin.goto(web + "/?centro=fundacion");
   await button(admin, "Casos").waitFor();
   await button(admin, "Configuración").click();
@@ -403,7 +405,7 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
       assert.equal((await record.json()).services.some(item => item.name === draft), !fail || path === catalog);
       assert(await back.isDisabled());
       await cases.click();
-      await button(admin, "Agenda").click();
+      await button(admin, "Citas").click();
       await center.selectOption(b.centerId);
       await logout.click();
       assert.equal(await center.inputValue(), a.centerId);
@@ -426,8 +428,26 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
   await back.click();
   await admin.getByLabel("Buscar servicio").fill("");
   await button(admin, "Editar " + a.service.name).click();
+  // UI-017 – native validation and failed POST/read never execute the deferred destination.
+  const saveThenLeave = async () => {
+    await back.click();
+    await button(admin, "Guardar y continuar").click();
+  };
+  const originalName = await title.inputValue();
+  await title.fill("");
+  await saveThenLeave();
+  assert.equal(await title.inputValue(), "");
+  await title.fill(originalName);
+  for (const path of [url, catalog]) {
+    await admin.route(path, route => route.fulfill({ status: 503, json: { code: "REQUEST_FAILED" } }), { times: 1 });
+    await saveThenLeave();
+    await error.waitFor();
+    assert.equal(await title.inputValue(), originalName);
+  }
+  await saveThenLeave();
+  await button(admin, "Editar " + originalName).click();
   await title.fill("Borrador de otro servicio");
-  await confirmDiscard(admin, () => back.click(), true);
+  await serviceDecision(admin, () => back.click(), true);
   await button(admin, "+ Nuevo servicio").click();
   assert.equal(await title.inputValue(), "");
   await back.click();
@@ -445,17 +465,17 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
   const original = await values();
   assert.equal(original[4].length, 2);
   for (const action of [() => cases.click(), () => center.selectOption(b.centerId), () => logout.click(), () => back.click()]) {
-    await confirmDiscard(admin, action, false);
+    await serviceDecision(admin, action, false);
     assert.deepEqual(await values(), original);
     assert.equal(await center.inputValue(), a.centerId);
     assert(await dirty.isVisible());
   }
-  await confirmDiscard(admin, () => cases.click(), true);
+  await serviceDecision(admin, () => cases.click(), true);
   await button(admin, "Configuración").click();
   await button(admin, "Editar Servicio de ensayo B pendiente").click();
   assert.equal(await title.inputValue(), "Servicio de ensayo B pendiente");
   await title.fill("Descartar antes del cambio de centro");
-  await confirmDiscard(admin, () => center.selectOption(b.centerId), true);
+  await serviceDecision(admin, () => center.selectOption(b.centerId), true);
   await button(admin, "Casos").waitFor();
   assert.equal(await center.inputValue(), b.centerId);
   await button(admin, "Configuración").click();
@@ -464,7 +484,7 @@ async function verifyServiceNavigation(admin, button, a, b, api, capture) {
   assert.equal(await admin.getByText("Servicio de ensayo B pendiente").count(), 0);
   await button(admin, "Editar " + b.service.name).click();
   await title.fill("Descartar antes de salir");
-  await confirmDiscard(admin, () => logout.click(), true);
+  await serviceDecision(admin, () => logout.click(), true);
   await button(admin, "Iniciar sesión").waitFor();
 }
 
@@ -538,6 +558,13 @@ export async function proveWrite({ page, button, api, firstCenter, otherCenter, 
     await page.unroute(url);
     await page.unroute(read);
   }
+}
+
+async function serviceDecision(page, action, discard) {
+  await action();
+  const modal = page.getByRole("dialog", { name: "Servicio con cambios sin guardar" });
+  await modal.getByRole("button", { name: discard ? "Descartar y salir" : "Seguir editando" }).click();
+  await modal.waitFor({ state: "hidden" });
 }
 
 export async function confirmDiscard(page, action, discard) {

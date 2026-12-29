@@ -84,7 +84,7 @@ try {
   await submit(page, button(page, "Guardar horario"), "agenda/catalog/hours");
 
   stage = "registrar persona sin cuenta, buscarla y abrir caso";
-  await button(page, "Personas").click();
+  await button(page, "Pacientes").click();
   await page.getByLabel("Nombre de la persona").fill(personName);
   await page.getByLabel("Correo de contacto (opcional)").fill("contacto-navegador@example.test");
   const registration = page.locator("form").filter({ has: button(page, "Guardar persona") });
@@ -173,7 +173,7 @@ try {
   await button(mobile, "Casos").click();
   await mobile.getByRole("button", { name: new RegExp(careCase.referenceCode) }).click();
   await mobile.getByRole("heading", { name: "Resumen del caso" }).waitFor();
-  assert.equal(await mobile.getByRole("button", { name: "Personas", exact: true }).count(), 0);
+  assert.equal(await mobile.getByRole("button", { name: "Pacientes", exact: true }).count(), 0);
   await mobile.getByText("Más opciones", { exact: true }).click();
   await button(mobile, "Agenda").click();
   await mobile.getByLabel("Fecha de la agenda").fill(date);
