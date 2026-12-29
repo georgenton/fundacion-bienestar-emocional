@@ -21,6 +21,10 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 }
 
 const errors: Record<string, string> = {
+  CENTER_CARD_STALE: "Otra sesión cambió esta ficha. Compare la versión vigente antes de reintentar.",
+  SYNTHETIC_PHONE_REQUIRED: "Use un teléfono ficticio con +5930 y ocho cifras.",
+  SYNTHETIC_DOCUMENT_REQUIRED: "Use la longitud indicada y prefijo 000.",
+  REPRESENTATIVE_EMAIL_FIXED: "El correo registrado queda fijo en el ensayo.",
   PUBLICATION_INVALID: "Para publicar, habilite el servicio y complete descripción, precio y al menos un profesional.",
   SERVICE_ALREADY_SAVED: "Este envío ya se guardó. Recargue los servicios antes de editarlo.",
   CAPABILITY_REQUIRED: "Su perfil no permite esta operación.",
@@ -160,6 +164,7 @@ export type Service = {
 };
 export type Absence = { id: string; startsAt: string; endsAt: string; professionalId: string };
 export type Professional = {
+  joinedAt: string;
   id: string; person: { displayName: string }; absences: Absence[];
   workingHours: { weekday: number; opensMinute: number; closesMinute: number }[];
 };

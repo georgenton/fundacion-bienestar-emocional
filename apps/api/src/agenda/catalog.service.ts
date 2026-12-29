@@ -1,3 +1,4 @@
+import { centerCard, representativeCard } from "./center-profile.js";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { activeAccount, activeRole, capabilities, centerMembershipScope, type ActorContext } from "@fbe/access-policy";
 import { AppointmentModality, centerPrisma as prisma, type Prisma } from "@fbe/database";
@@ -38,7 +39,7 @@ export class CatalogService {
     await this.policy.requireCapability(actor, capability, "ServiceDefinition");
     const now = new Date();
     const [publication, services, professionals] = await Promise.all([
-      prisma.centerCatalog.findUnique({ where: { centerId: actor.centerId } }),
+      prisma.centerCatalog.findUnique({ where: { centerId: actor.centerId }, select: { published: true } }),
       prisma.serviceDefinition.findMany({
         orderBy: [{ enabled: "desc" }, { name: "asc" }],
         include: {
@@ -51,7 +52,7 @@ export class CatalogService {
           person: { synthetic: true, archivedAt: null }, roles: { some: activeRole("PROFESSIONAL", now) } },
         orderBy: { person: { displayName: "asc" } },
         select: {
-          accountId: true, person: { select: { displayName: true } },
+          accountId: true, createdAt: true, person: { select: { displayName: true } },
           account: { select: {
             workingHours: { where: { centerId: actor.centerId }, orderBy: { weekday: "asc" } },
             absences: { where: { centerId: actor.centerId, endsAt: { gt: now } }, orderBy: { startsAt: "asc" }, take: 50 },
@@ -62,9 +63,46 @@ export class CatalogService {
     return { published: publication?.published ?? false,
       services: services.map(({ creationKey, tariffs, ...service }) => ({
         ...service, tariffs: tariffs.slice(0, 20), currentPrice: tariffs.find(rate => rate.startsAt <= now)?.amountMinor ?? null,
-      })), professionals: professionals.map(({ accountId, account, person }) => ({
-      id: accountId, person, ...account,
+      })), professionals: professionals.map(({ accountId, account, person, createdAt }) => ({
+      id: accountId, person, joinedAt: createdAt, ...account,
     })), timezone: "America/Guayaquil" };
+  }
+
+  async profile(actor: ActorContext) {
+    await this.policy.requireCapability(actor, capability, "CenterCatalog");
+    return prisma.$transaction(async db => {
+      const now = new Date();
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      await this.requireAdministrator(db, actor, now);
+      const saved = await db.centerCatalog.findUnique({
+        where: { centerId: actor.centerId }, select: { profile: true, representative: true, revision: true },
+      });
+      return saved ?? { profile: null, representative: null, revision: 0 };
+    });
+  }
+
+  async saveProfile(actor: ActorContext, body: unknown) {
+    const input = object(body);
+    const revision = integer(input.revision, 0, 2_147_483_646);
+    const section = choice(input.section, ["profile", "representative"]);
+    const changes = section === "representative"
+      ? { representative: representativeCard(input.values) }
+      : { profile: centerCard(input.values) };
+    return this.configure(actor, "CENTER_DIRECTORY_UPDATE", "CenterCatalog", async (db, now) => {
+      await this.requireAdministrator(db, actor, now);
+      if (changes.representative) {
+        const saved = await db.centerCatalog.findUnique({ where: { centerId: actor.centerId }, select: { representative: true } });
+        const original = saved?.representative as ReturnType<typeof representativeCard> | null;
+        if (original && original.email !== changes.representative.email) invalid("REPRESENTATIVE_EMAIL_FIXED");
+      }
+      const where = { centerId: actor.centerId };
+      await db.centerCatalog.upsert({ where, create: where, update: {}, select: { centerId: true } });
+      const saved = await db.centerCatalog.updateMany({
+        where: { ...where, revision }, data: { ...changes, revision: { increment: 1 } },
+      });
+      if (!saved.count) throw new ConflictException({ code: "CENTER_CARD_STALE" });
+      return { revision: revision + 1 };
+    }, () => actor.centerId);
   }
 
   async publication(actor: ActorContext, body: unknown) {

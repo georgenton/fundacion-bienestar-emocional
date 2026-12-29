@@ -269,14 +269,20 @@ describe("Finanzas y portal sintéticos con PostgreSQL", () => {
     expect(ok(await call("clinicalPatient", `${video}/join`, {})).url).toBe(url);
     expect((await call("clinicalSupport", `${video}/join`, {})).status).toBe(404);
 
-    const day = new Date(shifted(150).getTime() - 300 * minute);
+    // This exercise needs a valid destination, including when the CI clock is
+    // near midnight in Guayaquil. Neither synthetic visit ends after +265 min.
+    const target = shifted(150);
+    if (new Date(+target - 300 * minute).getUTCHours() === 23) {
+      target.setTime(+shifted(300));
+    }
+    const day = new Date(+target - 300 * minute);
     await prisma.professionalHours.upsert({
       where: { centerId_professionalId_weekday: { centerId: "291b5cb7-32dc-48a1-8988-538059a1bccb", professionalId: first.professionalId, weekday: day.getUTCDay() || 7 } },
       create: { professionalId: first.professionalId, weekday: day.getUTCDay() || 7, opensMinute: 0, closesMinute: 1440 },
       update: { opensMinute: 0, closesMinute: 1440 },
     });
     const { id: replacement } = ok(await call("reception", `agenda/appointments/${first.id}/reschedule`, {
-      version: first.version, professionalId: first.professionalId, startsAt: shifted(150).toISOString(),
+      version: first.version, professionalId: first.professionalId, startsAt: target.toISOString(),
       reason: "Reprogramación de simulación", requestId: randomUUID(),
     }));
     expect(ok(await cmd("reception", "OBLIGATION", { appointmentId: replacement })).id).toBe(obligationId);

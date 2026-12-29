@@ -60,6 +60,35 @@ export async function verifyPublicPricing({ a, b, shared, admin, accounting, cli
   }]);
   await call(admin, b.centerId, "public/catalog/horizonte-ensayo", undefined, 404);
   await call(admin, null, "public/catalog/centro-inexistente", undefined, 404);
+  // Both centers use the same admin account. Only published institutional fields may cross this boundary.
+  const privatePath = "agenda/catalog/profile";
+  const representative = { kind: "ID", number: "0000000099", name: "Delegación ficticia", email: "delegacion-ensayo@example.test" };
+  const values = { name: "Centro de ensayo administrativo", legalName: "Identidad privada de ensayo", taxId: "0000000000123",
+    specialty: "Bienestar ficticio", interests: "Orientación de prueba", mainPhone: "+593000000001",
+    deskPhone: "+593000000002", whatsapp: "", province: "Pichincha", city: "Quito", address: "Av. Simulada 101",
+    email: "publico-sintetico@example.test", publicContact: false, monogram: false, representative };
+  const saveCard = { section: "profile", revision: 0, values };
+  await call(desk, site, privatePath, undefined, 403);
+  await call(desk, site, privatePath, saveCard, 403);
+  await call(admin, site, privatePath, { ...saveCard, values: { ...values, email: "privado@invalid.example" } }, 400);
+  await call(admin, site, privatePath, { ...saveCard, values: { ...values, taxId: "1234567890000" } }, 400);
+  await call(admin, site, privatePath, { ...saveCard, values: { ...values, mainPhone: "+593999111222" } }, 400);
+  await call(admin, site, privatePath, saveCard);
+  await call(admin, site, privatePath, saveCard, 409);
+  await call(admin, site, privatePath, { section: "representative", revision: 1, values: representative });
+  await call(admin, site, privatePath, { section: "representative", revision: 2, values: { ...representative, email: "otro@example.test" } }, 400);
+  const localCard = await call(admin, site, privatePath);
+  assert.deepEqual(localCard.representative, representative);
+  assert.equal(localCard.profile.representative, undefined);
+  assert.equal((await call(admin, b.centerId, privatePath)).profile, null);
+  const publicCard = await call(admin, null, "public/catalog/fundacion");
+  assert.deepEqual(Object.keys(publicCard).sort(),
+    ["name", "address", "city", "province", "color", "services", "monogram", "specialty", "interests"].sort());
+  assert(!JSON.stringify(publicCard).includes("example.test"));
+  assert(!JSON.stringify(publicCard).includes(representative.number));
+  await call(admin, site, privatePath, { ...saveCard, revision: 2, values: { ...values, publicContact: true } });
+  assert.deepEqual((await call(admin, null, "public/catalog/fundacion")).contact,
+    { email: values.email, phone: values.mainPhone, whatsapp: "" });
 }
 
 export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, api, call, button, evidence, prisma }) {
@@ -131,6 +160,30 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await button(admin, "Horario laboral").click();
   await admin.locator("#professional-hours:focus").waitFor();
   await servicesEntry.click();
+  await button(admin, "Centro").click();
+  const display = admin.getByLabel("Nombre del centro", { exact: false });
+  assert.equal(await display.inputValue(), "Centro de ensayo administrativo");
+  await display.fill("Centro recargado de ensayo");
+  await confirmDiscard(admin, () => button(admin, "Representante").click(), false);
+  assert.equal(await display.inputValue(), "Centro recargado de ensayo");
+  await button(admin, "Guardar cambios").click();
+  await admin.getByText("Ficha guardada y comprobada.", { exact: true }).waitFor();
+  await capture(admin, "b1-centro-1440", 1440);
+  await capture(admin, "b1-centro-320", 320);
+  await admin.setViewportSize({ width: 1440, height: 900 });
+  await button(admin, "Representante").click();
+  const representativeEmail = admin.getByLabel("Correo del representante");
+  await representativeEmail.waitFor();
+  assert(await representativeEmail.isDisabled());
+  await capture(admin, "b1-representante-390", 390);
+  await admin.setViewportSize({ width: 1440, height: 900 });
+  await button(admin, "Profesionales").click();
+  await admin.getByLabel("Buscar profesional", { exact: true }).fill("sin-matches-ficticios");
+  await admin.getByText("0 profesionales activos en el centro").waitFor();
+  await admin.getByLabel("Buscar profesional", { exact: true }).fill("");
+  await capture(admin, "b1-directorio-1440", 1440);
+  await button(admin, "Servicios").click();
+  await admin.getByRole("heading", { name: "Servicios", exact: true }).waitFor();
   await button(admin, "Publicar catálogo").click();
   await button(admin, "Retirar catálogo").waitFor();
   await button(page, "Reintentar").click();
@@ -250,8 +303,8 @@ export async function verifyCatalogEditor({ a, b, shared, admin, browser, web, a
   await page.keyboard.press("Enter");
   await page.getByText(/26[.,]25/).waitFor();
   const choice = page.getByRole("radio").filter({ visible: true }).first();
-  await choice.focus();
-  await page.keyboard.press("Space");
+  await choice.press("Space");
+  await page.locator('.catalog-options input[type="radio"]:checked').waitFor();
   assert(await choice.isChecked());
   assert.equal(await page.locator(".effective-price strong").innerText(), await choice.locator("..").locator("strong").innerText());
   await capture(page, "catalogo-precios", 390);

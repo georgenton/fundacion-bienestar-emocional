@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, dateLabel, explain, modalities, type CaseSummary, type Catalog } from "../../lib/operations";
+import { CenterProfile, ProfessionalDirectory } from "./center-profile";
 import { AdminShell } from "./admin-shell";
 import { Agenda } from "./agenda";
 import { CatalogPane } from "./catalog";
@@ -22,7 +23,7 @@ import { CenterTeam } from "./team";
 import { centerMark } from "./appearance";
 import { CopilotSettings } from "./copilot-settings";
 
-type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "clinical" | "practices" | "economy" | "reminders" | "team";
+type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "profile" | "representative" | "directory" | "clinical" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { published: false, services: [], professionals: [], timezone: "America/Guayaquil" };
@@ -158,6 +159,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     <section className="panel"><p role="status">{message || "Comprobando permisos…"}</p></section>
   </>;
   const professional = scope.roleCodes.includes("PROFESSIONAL");
+  const editCenter = canConfigure && scope.roleCodes.includes("OPERATIONS_ADMIN");
   const links: [Pane, string][] = [
     ...(professional ? [["journey", "Mi jornada"]] as [Pane, string][] : []),
     ...(canSeePeople ? [["people", "Personas"]] as [Pane, string][] : []),
@@ -168,6 +170,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     ...(economy ? [["economy", "Economía"]] as [Pane, string][] : []),
     ...(patient ? [["reminders", "Recordatorios"]] as [Pane, string][] : []),
     ...(canConfigure ? [["catalog", "Configuración"]] as [Pane, string][] : []),
+    ...(editCenter ? [["profile", "Centro"], ["representative", "Representante"]] as [Pane, string][] : []),
+    ...(canConfigure ? [["directory", "Profesionales"]] as [Pane, string][] : []),
     ...(canInvite ? [["team", "Equipo"]] as [Pane, string][] : []),
   ];
 
@@ -184,6 +188,10 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}
       {pane === "reminders" && patient ? <ReminderInbox request={request} /> : null}
+      {(pane === "profile" || pane === "representative") && editCenter &&
+        <CenterProfile key={pane} request={request} brand={brand} slug={center.slug} section={pane} guard={guard} />}
+      {pane === "directory" && canConfigure && (loaded ? <ProfessionalDirectory catalog={catalog} />
+        : <p role="status">{message || "Cargando profesionales…"}</p>)}
       {pane === "catalog" && canConfigure && (loaded
         ? <CatalogPane guard={guard} slug={center.slug} administrator={scope.roleCodes.includes("OPERATIONS_ADMIN")}
             request={request} catalog={catalog} reload={reloadCatalog} />

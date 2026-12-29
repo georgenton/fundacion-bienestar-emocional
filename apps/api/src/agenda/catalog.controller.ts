@@ -15,6 +15,18 @@ export class CatalogController {
     return this.catalog.catalog(request.actor);
   }
 
+  @Get("profile")
+  @Header("Cache-Control", "no-store, private")
+  profile(@Req() request: AuthenticatedRequest) {
+    return this.catalog.profile(request.actor);
+  }
+
+  @Post("profile")
+  @Header("Cache-Control", "no-store, private")
+  saveProfile(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
+    return this.catalog.saveProfile(request.actor, body);
+  }
+
   @Post("publication")
   @Header("Cache-Control", "no-store, private")
   publication(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
