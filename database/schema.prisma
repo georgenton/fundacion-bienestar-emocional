@@ -194,6 +194,7 @@ model CenterSetup {
 }
 
 model CenterMembership {
+  reviews BookingReview[]
   centerId  String                 @db.Uuid
   accountId String                 @db.Uuid
   personId  String                 @db.Uuid
@@ -221,6 +222,9 @@ model GlobalIdentityEvent {
 }
 
 model Person {
+  requests BookingReview[] @relation("Applicant")
+  visits BookingReview[] @relation("Recipient")
+  paymentsDue BookingReview[] @relation("Payer")
   documentKey String?
   administrativeVersion Int @default(0)
   @@unique([centerId, documentKey])
@@ -369,6 +373,7 @@ model AccountRole {
 }
 
 model CareCase {
+  reviews BookingReview[]
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -556,6 +561,7 @@ model ServiceTariff {
 }
 
 model Appointment {
+  review BookingReview?
   roomCenterId String? @db.Uuid
   room String?
   @@index([serviceId, startsAt])
@@ -921,6 +927,7 @@ enum SolidarityKind {
 }
 
 model Obligation {
+  attempts TrialPayment[]
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   appointmentId String @unique @db.Uuid
   amountMinor Int
@@ -933,6 +940,8 @@ model Obligation {
 }
 
 model MoneyReceipt {
+  rejectedAt DateTime? @db.Timestamptz(3)
+  attempt TrialPayment?
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -1101,6 +1110,7 @@ model VideoMeeting {
 }
 
 model BookingInquiry {
+  review BookingReview?
   centerId String @db.Uuid
   center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
   requestId String @db.Uuid
@@ -1117,4 +1127,39 @@ model BookingInquiry {
 
   @@id([centerId, requestId])
   @@index([centerId, createdAt])
+}
+
+
+model BookingReview {
+  centerId String @db.Uuid
+  inquiryId String @db.Uuid
+  reviewerId String @db.Uuid
+  reviewedAt DateTime @db.Timestamptz(3)
+  applicantId String? @db.Uuid
+  patientId String? @db.Uuid
+  payerId String? @db.Uuid
+  caseId String? @db.Uuid
+  appointmentId String? @unique @db.Uuid
+  acceptedQuote String?
+  acceptedAt DateTime? @db.Timestamptz(3)
+  inquiry BookingInquiry @relation(fields: [centerId, inquiryId], references: [centerId, requestId], onDelete: Restrict)
+  reviewer CenterMembership @relation(fields: [centerId, reviewerId], references: [centerId, accountId], onDelete: Restrict)
+  applicant Person? @relation("Applicant", fields: [centerId, applicantId], references: [centerId, id], onDelete: Restrict)
+  patient Person? @relation("Recipient", fields: [centerId, patientId], references: [centerId, id], onDelete: Restrict)
+  payer Person? @relation("Payer", fields: [centerId, payerId], references: [centerId, id], onDelete: Restrict)
+  careCase CareCase? @relation(fields: [centerId, caseId], references: [centerId, id], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  @@id([centerId, inquiryId])
+}
+
+model TrialPayment {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  obligationId String @db.Uuid
+  amountMinor Int
+  state String @default("UNKNOWN")
+  receiptId String? @unique @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  obligation Obligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
+  receipt MoneyReceipt? @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  @@index([obligationId])
 }

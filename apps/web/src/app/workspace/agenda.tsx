@@ -155,6 +155,7 @@ function AppointmentCard({ item, ledger, canManage, professionals, mutate, reque
       <div className="row-content">
         <div><strong>{timeLabel(item.startsAt)}–{timeLabel(item.endsAt)} · {item.serviceName}</strong>
           <p>{item.professional.person.displayName} · {modalities[item.modality]}{item.modality === "IN_PERSON" && (" · " + (item.room ?? "Sin consultorio asignado"))}</p></div>
+        {item.amountMinor === 0 && <span>Consulta gratuita · Validación del centro</span>}
         <span className={item.status === "HELD" ? "badge badge-waiting" : "badge"}>{states[item.status]}</span>
       </div>
       <p className="reference">{item.careCase.referenceCode}</p>

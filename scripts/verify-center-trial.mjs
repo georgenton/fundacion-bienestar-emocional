@@ -429,6 +429,54 @@ try {
     await call(admin, foundation, path, { ...config, rooms: [], closed: [], scheduleVersion: 5 });
   }
 
+  phase = "one synthetic meeting per booking across centers";
+  const letters = length => Array.from(randomBytes(length), byte => String.fromCharCode(97 + byte % 26)).join("");
+  const meeting = { url: `https://meet.google.com/${letters(3)}-${letters(4)}-${letters(3)}`, safetyChecked: true };
+  await call(clinician, foundation, `portal/video/${a.booking.id}`, meeting);
+  const duplicate = await call(clinician, horizon, `portal/video/${b.booking.id}`, meeting, 409);
+  assert.deepEqual(duplicate, { statusCode: 409, code: "VIDEO_LINK_ALREADY_USED" });
+  assert.equal(await prisma.videoMeeting.count({ where: { appointmentId: b.booking.id } }), 0);
+
+  phase = "financial and privacy boundaries";
+  const paymentKey = randomUUID();
+  for (const site of sites) {
+    const command = body => call(accounting, site.centerId, "economy/commands", { requestId: randomUUID(), ...body });
+    site.obligation = await command({ action: "OBLIGATION", appointmentId: site.booking.id });
+    const declare = { action: "DECLARE", kind: "PAYMENT", obligationId: site.obligation.id, payerId: site.person.id,
+      requestId: paymentKey, amountMinor: 600, currency: "USD", reference: "SYN-SAME-REFERENCE" };
+    site.receipt = await command(declare);
+    assert.deepEqual(await command(declare), site.receipt);
+    await command({ action: "VERIFY", receiptId: site.receipt.id, confirmed: true });
+    await command({ action: "APPLY", receiptId: site.receipt.id, obligationId: site.obligation.id, amountMinor: 600, currency: "USD" });
+    const projection = (await call(accounting, site.centerId, "economy")).obligations.find(row => row.id === site.obligation.id);
+    assert.equal(projection.appointmentId, site.booking.id);
+    assert.equal(projection.amountMinor, site.booking.amountMinor);
+    assert.equal(projection.appliedMinor, 600);
+    assert.equal(projection.dueMinor, site.booking.amountMinor - 600);
+    site.donation = await command({ action: "DECLARE", kind: "DONATION", payerId: site.person.id,
+      amountMinor: 100, currency: "USD", reference: "SYN-DONATION-CENTER" });
+    const doc = Buffer.from(`Documento ficticio de ${site.centerId === foundation ? "Fundación" : "Horizonte"}.\n`);
+    site.document = await call(clinician, site.centerId, `clinical/cases/${site.care.id}/files`, {
+      name: "ensayo.txt", title: "Documento de ensayo", mediaType: "text/plain", data: doc.toString("base64"),
+    });
+    assert.equal(await call(clinician, site.centerId, `clinical/files/${site.document.id}`), doc.toString());
+    assert.equal((await call(clinician, site.centerId, `cases/${site.care.id}/export`)).caseId, site.care.id);
+  }
+  assert.notEqual(a.receipt.id, b.receipt.id);
+  for (const [site, other] of [[a, b], [b, a]]) {
+    const ledger = await call(accounting, site.centerId, "economy");
+    assert.deepEqual(ledger.obligations.map(item => [item.id, item.appliedMinor, item.dueMinor]), [[site.obligation.id, 600, site === a ? 1135 : 1400]]);
+    assert.deepEqual(new Set(ledger.receipts.map(item => item.id)), new Set([site.receipt.id, site.donation.id]));
+    assert.equal(ledger.receipts.find(item => item.id === site.donation.id).obligationId, null);
+    await call(clinician, site.centerId, `clinical/cases/${other.care.id}`, undefined, 404);
+    await call(clinician, site.centerId, `cases/${other.care.id}/export`, undefined, 404);
+    await call(clinician, site.centerId, `clinical/files/${other.document.id}`, undefined, 404);
+    await call(admin, site.centerId, `clinical/cases/${site.care.id}`, undefined, 404);
+  }
+  await assert.rejects(prisma.paymentApplication.create({ data: {
+    receiptId: a.receipt.id, obligationId: b.obligation.id, actorId: finance.accountId, amountMinor: 100,
+  } }), /CENTER_RELATION_INVALID|check constraint/i);
+
   phase = "public selection, identity and quote replay";
   {
     const adminPlan = await call(admin, foundation, "agenda/catalog");
@@ -547,7 +595,7 @@ try {
     phase = "F53-UI-01 controlled administrative draft";
     const record = await login(reception, f.name);
     try {
-      await button(record, "Personas").click();
+      await button(record, "Pacientes").click();
       const rows = record.locator(".person-row");
       const rowA = record.locator(".person-row").filter({ hasText: change.displayName });
       const another = rows.filter({ hasText: "Solicitud ficticia" }).first();
@@ -604,10 +652,10 @@ try {
       await summary.click();
       await editor.fill("Centro pendiente de descarte");
       await confirmDiscard(record, switchCenter, true);
-      await button(record, "Personas").waitFor();
+      await button(record, "Pacientes").waitFor();
       assert.equal(await editor.count(), 0);
       await select(record, foundation);
-      await button(record, "Personas").waitFor();
+      await button(record, "Pacientes").waitFor();
       await record.getByRole("button", { name: new RegExp(field) }).click();
       await summary.click();
       assert.equal(await editor.inputValue(), field);
@@ -743,56 +791,241 @@ try {
     assert.equal((await slots()).options[0].amountMinor, 4400);
     assert.deepEqual(await write(input), accepted);
     assert.equal((await call(desk, foundation, "booking-inquiries")).find(row => row.requestId === input.requestId).amountMinor, 4200);
+
+    const snapshotForAudit = async (page, name, width) => {
+      if (!evidence) return;
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(async () => { await document.fonts.ready; });
+      await page.screenshot({ path: resolve(evidence, name + "-" + width + ".png"), fullPage: true,
+        mask: [page.locator(".workspace-title, .center-selector, .session, .center-identity, .person-list, .record input")] });
+    };
+    phase = "B2 review, held quote, ledger reconciliation, late approval and free care";
+    const care = await call(desk, foundation, "cases", { personId: people[0].id, serviceId: a.service.id,
+      modality: selection.modality, administrativeOnly: true });
+    await call(desk, foundation, "cases/" + care.id + "/assignments", { professionalId: shared.accountId });
+    assert.equal(await prisma.caseParticipant.count({ where: { caseId: care.id, portalAccess: true } }), 0);
+    const endpoint = id => "booking-inquiries/" + id;
+    const review = (who, id, body, code = 201, center = foundation) =>
+      call(who, center, endpoint(id) + "/review", body, code);
+    const link = { decision: "LINK", identityVerified: true, representationVerified: true, payerVerified: true,
+      patientId: people[0].id, applicantId: people[1].id, payerId: patientF.id, caseId: care.id, requestId: randomUUID() };
+    const inquiryId = input.requestId;
+    const archiveId = randomUUID();
+    await write({ ...input, requestId: archiveId, quote: (await slots()).options[0].quote });
+    phase = "F54-UI-01 native nested toggle, recovery and archive";
+    const screen = await login(reception, f.name);
+    try {
+      await button(screen, "Pacientes").click();
+      const queue = screen.locator("details").filter({ has: screen.locator("summary")
+        .filter({ hasText: "Solicitudes del portal" }) }).first();
+      const panel = queue.locator("summary").first();
+      const item = queue.locator("article").first();
+      const nested = item.locator("summary").filter({ hasText: "Archivar solicitud" });
+      const close = item.getByLabel("Cerrar esta solicitud sin reservar.");
+      const head = /\/api\/booking-inquiries$/;
+      const commit = /\/api\/booking-inquiries\/[^/]+\/review$/;
+      const reads = [];
+      const writes = [];
+      screen.on("request", event => {
+        if (head.test(event.url()) && event.method() === "GET") reads.push(event);
+        if (commit.test(event.url()) && event.method() === "POST") writes.push(event);
+      });
+      await panel.click();
+      await nested.waitFor();
+      const toggle = async () => {
+        const observed = queue.evaluate(outer => new Promise(resolveToggle => {
+          outer.addEventListener("toggle", event => {
+            resolveToggle({ nested: event.target !== outer, bubbles: event.bubbles });
+          }, { capture: true, once: true });
+        }));
+        await nested.click();
+        assert.deepEqual(await observed, { nested: true, bubbles: false });
+        await screen.evaluate(() => new Promise(resolveFrame => requestAnimationFrame(() => requestAnimationFrame(resolveFrame))));
+        assert(await item.isVisible(), "F54-UI-01: row disappeared");
+        assert.equal(await queue.getByText("Consultando…").count(), 0);
+      };
+      await toggle();
+      assert(await button(item, "Archivar sin vincular").isVisible());
+      await close.check();
+      await toggle();
+      await toggle();
+      assert(await close.isChecked());
+      assert.equal(reads.length, 1);
+      assert.equal(writes.length, 0);
+      if (evidence) {
+        for (const width of [1440, 390, 320]) {
+          await screen.setViewportSize({ width, height: 900 });
+          await nested.scrollIntoViewIfNeeded();
+          await screen.screenshot({ path: resolve(evidence, "f54-archivo-" + width + ".png"),
+            mask: [screen.locator(".workspace-title,.center-selector,.session,.center-identity,.person-list")] });
+        }
+      }
+      const destination = endpoint(archiveId) + "/review";
+      const done = screen.waitForResponse(resp => resp.url().endsWith("/" + destination) && resp.request().method() === "POST");
+      await button(item, "Archivar sin vincular").click();
+      const response = await done;
+      assert.equal(response.status(), 201);
+      const archived = await response.json();
+      assert.equal(archived.status, "ARCHIVED");
+      await item.getByText("Archivada", { exact: true }).waitFor();
+      await panel.click();
+      await screen.route(head, route => route.fulfill({ status: 503, json: { code: "TEMPORARY_FAILURE" } }), { times: 1 });
+      await panel.click();
+      await queue.getByRole("alert").first().waitFor();
+      await button(queue, "Reintentar consulta").click();
+      await item.getByText("Archivada", { exact: true }).waitFor();
+      assert.equal(writes.length, 1);
+      assert.equal(reads.length, 4);
+      const archiving = writes[0].postDataJSON();
+      assert.deepEqual(Object.keys(archiving).sort(), ["decision", "requestId"]);
+      assert.deepEqual(archived, await review(desk, archiveId, archiving));
+      assert.equal(await prisma.bookingReview.count({ where: { inquiryId: archiveId } }), 1);
+      await review(desk, archiveId, link, 409);
+    } finally {
+      await screen.context().close();
+    }
+    await review(desk, inquiryId, link, 404, horizon);
+    await review(clinician, inquiryId, link, 403);
+    await review(desk, inquiryId, { ...link, representationVerified: false }, 400);
+    await review(desk, inquiryId, { ...link, patientId: people[2].id }, 400);
+    assert.equal(await prisma.bookingReview.count({ where: { inquiryId } }), 0);
+    const reviews = await Promise.all([review(desk, inquiryId, link), review(desk, inquiryId, link)]);
+    assert.deepEqual(reviews[0], reviews[1]);
+    await review(desk, inquiryId, { ...link, decision: "ARCHIVE" }, 409);
+    await review(desk, inquiryId, { ...link, requestId: randomUUID() }, 409);
+    const alternatives = id => call(desk, foundation, endpoint(id) + "/slots?date=" + selection.date);
+    const selectionFor = (id, slot) => ({
+      requestId: randomUUID(), inquiryId: id, professionalId: shared.accountId, caseId: care.id,
+      startsAt: slot.startsAt, quote: slot.quote, acceptedByApplicant: true,
+    });
+    const retain = (payload, status = 201) => call(desk, foundation, "agenda/appointments/hold", payload, status);
+    await retain(selectionFor(inquiryId, first), 409);
+    const [available] = await alternatives(inquiryId);
+    assert.equal(available.amountMinor, 4400);
+    const draft = selectionFor(inquiryId, available);
+    await retain({ ...draft, acceptedByApplicant: false }, 409);
+    const intake = await login(reception, f.name);
+    await button(intake, "Pacientes").click();
+    const inbox = intake.locator("details").filter({ has: intake.locator("summary").filter({ hasText: "Solicitudes del portal" }) }).first();
+    await inbox.locator("summary").first().click();
+    const linked = inbox.locator("article").filter({ hasText: "Identidad verificada" }).first();
+    await button(linked, "Consultar alternativas").click();
+    await linked.locator('select[name="quote"]').waitFor();
+    await linked.locator('select[name="quote"]').selectOption(draft.quote);
+    await snapshotForAudit(intake, "b2-revision", 1440);
+    await intake.close();
+    const [held, twice] = await Promise.all([retain(draft), retain(draft)]);
+    assert.equal(twice.id, held.id);
+    assert.equal(held.status, "HELD");
+    const confirm = (row, status = 201, extra = {}) => call(desk, foundation, "agenda/appointments/" + row.id + "/confirm",
+      { requestId: randomUUID(), version: row.version, ...extra }, status);
+    await confirm(held, 409);
+    const charge = await prisma.obligation.findUniqueOrThrow({ where: { appointmentId: held.id } });
+    const command = (payload, status = 201, who = accounting, center = foundation) =>
+      call(who, center, "economy/commands", { requestId: randomUUID(), ...payload }, status);
+    const declare = id => ({ action: "DECLARE", kind: "PAYMENT", payerId: link.payerId, obligationId: id,
+      reference: "SYN-" + randomUUID().slice(0, 10).toUpperCase(), amountMinor: 4400, currency: "USD" });
+    const rejected = await command(declare(charge.id), 201, desk);
+    await command({ action: "REJECT_TRANSFER", receiptId: rejected.id }, 403, desk);
+    await command({ action: "REJECT_TRANSFER", receiptId: rejected.id });
+    await command({ action: "VERIFY", receiptId: rejected.id, confirmed: true }, 409);
+    const payer = await login(actors.patient, f.name, "Mi cita");
+    const restricted = await call(payer, foundation, "economy");
+    const own = restricted.charges.find(row => row.id === charge.id);
+    assert(own && own.dueMinor === 4400);
+    assert(!JSON.stringify(own).includes(care.id) && !JSON.stringify(own).includes(link.patientId));
+    assert(!restricted.obligations.some(row => row.id === charge.id));
+    await call(payer, foundation, "booking-inquiries", undefined, 403);
+    await call(payer, foundation, "agenda/appointments/" + held.id + "/confirm", { version: held.version, requestId: randomUUID() }, 403);
+    await call(payer, foundation, "economy/commands", { ...declare(charge.id), requestId: randomUUID() }, 404);
+    const transfer = declare(charge.id);
+    delete transfer.payerId;
+    const wire = await command(transfer, 201, payer);
+    await button(payer, "Mi cuenta").click();
+    const limited = payer.locator("select").filter({ has: payer.locator('option[value="' + charge.id + '"]') });
+    await limited.selectOption(charge.id);
+    await payer.getByText("Solo gestión de pagos.", { exact: false }).waitFor();
+    await snapshotForAudit(payer, "b3-pagador", 390);
+    await snapshotForAudit(payer, "b3-pagador", 320);
+    const begin = { action: "TRIAL_START", obligationId: charge.id, requestId: randomUUID() };
+    const attempt = await command(begin, 201, payer);
+    assert.deepEqual(await command(begin, 201, payer), attempt);
+    assert.equal((await call(payer, foundation, "economy")).charges.find(item => item.id === charge.id).trial, "UNKNOWN");
+    await payer.close();
+    await command(begin, 409, desk);
+    await command({ ...begin, requestId: randomUUID() }, 409, desk);
+    const approved = { action: "TRIAL_NOTIFY", attemptId: attempt.id, simulatedResult: "APPROVED" };
+    await command(approved, 403, desk);
+    await command(approved, 404, accounting, horizon);
+    await command({ ...approved, action: "TRIAL_QUERY", simulatedResult: "UNKNOWN" });
+    const billing = await login(finance, f.name, "Cobros");
+    await button(billing, "Cobros").click();
+    await billing.getByText(/Resultado incierto/).first().waitFor();
+    await snapshotForAudit(billing, "b3-pendiente", 1440);
+    await billing.close();
+    const [verified] = await Promise.all([
+      command({ action: "VERIFY", receiptId: wire.id, confirmed: true }), command(approved), command(approved),
+    ]);
+    assert.equal(verified.id, wire.id);
+    await command({ ...approved, simulatedResult: "DECLINED" });
+    assert.equal((await prisma.trialPayment.findUniqueOrThrow({ where: { id: attempt.id } })).state, "APPROVED");
+    const statement = await call(accounting, foundation, "economy");
+    const payments = statement.receipts.filter(r => r.obligationId === charge.id && r.verifiedAt);
+    assert.equal(payments.length, 2);
+    assert.equal(payments.reduce((sum, r) => sum + r.amountMinor, 0), 8800);
+    assert.equal(payments.reduce((sum, r) => sum + r.appliedMinor, 0), 4400);
+    assert.equal(statement.obligations.find(r => r.id === charge.id).dueMinor, 0);
+    const reconcile = await login(finance, f.name, "Cobros");
+    await button(reconcile, "Cobros").click();
+    await reconcile.getByText(/Pendiente de conciliación o devolución/).first().waitFor();
+    await snapshotForAudit(reconcile, "b3-excedente", 1440);
+    await reconcile.close();
+    const confirmed = await confirm(held);
+    assert.equal(confirmed.status, "CONFIRMED");
+    const destination = (await slots()).options[0];
+    const move = { startsAt: destination.startsAt, professionalId: shared.accountId,
+      requestId: randomUUID(), reason: "Cambio posterior al pago de ensayo", version: confirmed.version };
+    const shifted = await call(desk, foundation, "agenda/appointments/" + held.id + "/reschedule", move);
+    assert.equal(shifted.status, confirmed.status);
+    assert.equal(shifted.amountMinor, held.amountMinor);
+    assert.equal(shifted.durationMinutes, held.durationMinutes);
+    assert.equal((await call(accounting, foundation, "economy")).obligations.find(row => row.id === charge.id).appointmentId, shifted.id);
+    await call(desk, foundation, "agenda/appointments/" + shifted.id + "/cancel",
+      { version: shifted.version, party: "ADMINISTRATIVE", reason: "Ensayo de conciliación", requestId: randomUUID() });
+    assert.equal(await prisma.paymentRefund.count({ where: { receiptId: { in: payments.map(row => row.id) } } }), 0);
+    const cancelledBalance = (await call(accounting, foundation, "economy")).obligations.find(row => row.id === charge.id);
+    assert.equal(cancelledBalance.status, "CANCELLED");
+    assert.equal(cancelledBalance.appliedMinor, 4400);
+    assert.equal(cancelledBalance.live, false);
+
+    const newRequest = async () => {
+      const slot = (await slots()).options[0];
+      const id = randomUUID();
+      await write({ ...input, requestId: id, quote: slot.quote });
+      await review(desk, id, { ...link, requestId: randomUUID() });
+      return retain(selectionFor(id, slot));
+    };
+    const late = await newRequest();
+    const pending = await prisma.obligation.findUniqueOrThrow({ where: { appointmentId: late.id } });
+    const delayed = await command({ action: "TRIAL_START", obligationId: pending.id });
+    await prisma.appointment.update({ where: { id: late.id }, data: { holdExpiresAt: new Date(Date.now() - 1000) } });
+    const replacement = await retain(hold(a, late.startsAt, randomUUID()));
+    await command({ ...approved, action: "TRIAL_QUERY", attemptId: delayed.id });
+    const settled = await prisma.trialPayment.findUniqueOrThrow({ where: { id: delayed.id } });
+    assert(settled.receiptId);
+    assert.equal(await prisma.paymentApplication.count({ where: { receiptId: settled.receiptId } }), 0);
+    assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: replacement.id } })).status, "HELD");
+
+    await call(admin, foundation, "agenda/catalog/services", { ...offerData, offer: { ...offerData.offer,
+      amountMinor: 0, team: [{ professionalId: shared.accountId, priceMinor: 0 }] } });
+    const free = await newRequest();
+    assert.equal(free.amountMinor, 0);
+    assert.equal(await prisma.obligation.count({ where: { appointmentId: free.id } }), 0);
+    await confirm(free, 409);
+    assert.equal((await confirm(free, 201, { freeApproved: true })).status, "CONFIRMED");
+
     await call(admin, foundation, "agenda/catalog/services", { ...offerData, offer: { ...offerData.offer, published: false } });
   }
-
-  phase = "one synthetic meeting per booking across centers";
-  const letters = length => Array.from(randomBytes(length), byte => String.fromCharCode(97 + byte % 26)).join("");
-  const meeting = { url: `https://meet.google.com/${letters(3)}-${letters(4)}-${letters(3)}`, safetyChecked: true };
-  await call(clinician, foundation, `portal/video/${a.booking.id}`, meeting);
-  const duplicate = await call(clinician, horizon, `portal/video/${b.booking.id}`, meeting, 409);
-  assert.deepEqual(duplicate, { statusCode: 409, code: "VIDEO_LINK_ALREADY_USED" });
-  assert.equal(await prisma.videoMeeting.count({ where: { appointmentId: b.booking.id } }), 0);
-
-  phase = "financial and privacy boundaries";
-  const paymentKey = randomUUID();
-  for (const site of sites) {
-    const command = body => call(accounting, site.centerId, "economy/commands", { requestId: randomUUID(), ...body });
-    site.obligation = await command({ action: "OBLIGATION", appointmentId: site.booking.id });
-    const declare = { action: "DECLARE", kind: "PAYMENT", obligationId: site.obligation.id, payerId: site.person.id,
-      requestId: paymentKey, amountMinor: 600, currency: "USD", reference: "SYN-SAME-REFERENCE" };
-    site.receipt = await command(declare);
-    assert.deepEqual(await command(declare), site.receipt);
-    await command({ action: "VERIFY", receiptId: site.receipt.id, confirmed: true });
-    await command({ action: "APPLY", receiptId: site.receipt.id, obligationId: site.obligation.id, amountMinor: 600, currency: "USD" });
-    const projection = (await call(accounting, site.centerId, "economy")).obligations.find(row => row.id === site.obligation.id);
-    assert.equal(projection.appointmentId, site.booking.id);
-    assert.equal(projection.amountMinor, site.booking.amountMinor);
-    assert.equal(projection.appliedMinor, 600);
-    assert.equal(projection.dueMinor, site.booking.amountMinor - 600);
-    site.donation = await command({ action: "DECLARE", kind: "DONATION", payerId: site.person.id,
-      amountMinor: 100, currency: "USD", reference: "SYN-DONATION-CENTER" });
-    const doc = Buffer.from(`Documento ficticio de ${site.centerId === foundation ? "Fundación" : "Horizonte"}.\n`);
-    site.document = await call(clinician, site.centerId, `clinical/cases/${site.care.id}/files`, {
-      name: "ensayo.txt", title: "Documento de ensayo", mediaType: "text/plain", data: doc.toString("base64"),
-    });
-    assert.equal(await call(clinician, site.centerId, `clinical/files/${site.document.id}`), doc.toString());
-    assert.equal((await call(clinician, site.centerId, `cases/${site.care.id}/export`)).caseId, site.care.id);
-  }
-  assert.notEqual(a.receipt.id, b.receipt.id);
-  for (const [site, other] of [[a, b], [b, a]]) {
-    const ledger = await call(accounting, site.centerId, "economy");
-    assert.deepEqual(ledger.obligations.map(item => [item.id, item.appliedMinor, item.dueMinor]), [[site.obligation.id, 600, site === a ? 1135 : 1400]]);
-    assert.deepEqual(new Set(ledger.receipts.map(item => item.id)), new Set([site.receipt.id, site.donation.id]));
-    assert.equal(ledger.receipts.find(item => item.id === site.donation.id).obligationId, null);
-    await call(clinician, site.centerId, `clinical/cases/${other.care.id}`, undefined, 404);
-    await call(clinician, site.centerId, `cases/${other.care.id}/export`, undefined, 404);
-    await call(clinician, site.centerId, `clinical/files/${other.document.id}`, undefined, 404);
-    await call(admin, site.centerId, `clinical/cases/${site.care.id}`, undefined, 404);
-  }
-  await assert.rejects(prisma.paymentApplication.create({ data: {
-    receiptId: a.receipt.id, obligationId: b.obligation.id, actorId: finance.accountId, amountMinor: 100,
-  } }), /CENTER_RELATION_INVALID|check constraint/i);
 
   phase = "shared synthetic archive budget";
   const storedBytes = async () => (await prisma.privateAttachment.aggregate({ _sum: { bytes: true } }))._sum.bytes;

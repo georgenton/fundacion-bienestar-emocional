@@ -6,7 +6,7 @@ import { Icon } from "./journey/shell";
 
 const settings = {
   Principal: [["agenda", "Citas"], ["people", "Pacientes"]],
-  Clínica: [["catalog", "Servicios"], ["hours", "Horario laboral"], ["profile", "Centro"], ["representative", "Representante"]],
+  Clínica: [["catalog", "Servicios"], ["hours", "Horario laboral"], ["closures", "Días no laborables"], ["rooms", "Consultorios"], ["profile", "Centro"], ["representative", "Representante"]],
   Administración: [["directory", "Profesionales"]],
   Finanzas: [["economy", "Cobros"]],
   Configuración: [],
@@ -14,10 +14,10 @@ const settings = {
 
 const planned = {
   Principal: [["Dashboard", "B5"]],
-  Clínica: [["Consultorios", "B2"], ["Sesiones clínicas", "B4"], ["Formularios", "B4"],
-    ["Imagen de documentos", "B4"], ["Días no laborables", "B2"]],
+  Clínica: [["Sesiones clínicas", "B4"], ["Formularios", "B4"],
+    ["Imagen de documentos", "B4"]],
   Administración: [["Consentimiento informado", "B4"], ["Consentimientos", "B4"], ["Derechos del paciente", "B4"]],
-  Finanzas: [["Métodos de pago", "B3"], ["Pago para reservar", "B3"], ["Modo de cobros", "B3"], ["Mi suscripción", "B5"]],
+  Finanzas: [["Métodos de pago reales", "B3"], ["Configuración de anticipos", "B3"], ["Modo de cobros", "B3"], ["Mi suscripción", "B5"]],
   Configuración: [["Generales", "B5"], ["Google Calendar", "B5"], ["Mi perfil", "B5"], ["Seguridad", "B5"]],
 };
 const sections = Object.keys(settings) as (keyof typeof settings)[];
@@ -39,8 +39,9 @@ export function AdminShell({ name, accountId, brand, foundation, selector, links
   const extension = links.filter(([key]) => !sections.some(group => settings[group].some(([id]) => key === id)));
 
   function link(id: string, label: string) {
-    const title = id === "hours" ? label : titles.get(id);
+    const title = ["hours","closures","rooms"].includes(id) ? label : titles.get(id);
     if (!title) return null;
+    if (id === "agenda" && !admin) label = title;
     return <button key={id} type="button" title={label} aria-label={label} aria-current={pane === id ? "page" : undefined}
       onClick={() => { select(id); setMenu(false); }}>
       <Icon name={id} /><span>{label}</span>
@@ -84,10 +85,10 @@ export function AdminShell({ name, accountId, brand, foundation, selector, links
           onClick={() => setCompact(!compact)}><Icon name="arrow" /></button>
       </div>
       {sections.map(label => {
-        const visible = settings[label].filter(([id]) => titles.has(id === "hours" ? "catalog" : id));
+        const visible = settings[label].filter(([id]) => titles.has(["hours","closures","rooms"].includes(id) ? "catalog" : id));
         if (!admin && !visible.length && label !== "Principal") return null;
         return <div key={label}>
-          {group(label, visible.map(([id, text]) => link(id, id === "catalog" ? text : titles.get(id) ?? text)), admin ? planned[label] : [])}
+          {group(label, visible.map(([id, text]) => link(id, text)), admin ? planned[label] : [])}
           {label === "Principal" && extension.length > 0 && group("Extensión FBE", extension.map(([id, text]) => link(id, text)), [])}
         </div>;
       })}

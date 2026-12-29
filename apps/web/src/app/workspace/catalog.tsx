@@ -159,13 +159,32 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   const [formRevision, setFormRevision] = useState(0);
 
   const hours = useRef<{ leave: () => boolean } | null>(null);
-  function canLeave() {
-    return !saving && (!dirty || window.confirm("¿Descartar los cambios de este servicio?"));
+  const decision = useRef<HTMLDialogElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  const destination = useRef<(() => void) | null>(null);
+
+  function leave(next: () => void) {
+    if (saving || decision.current?.open || (hours.current && !hours.current.leave())) return;
+    if (!dirty) return next();
+    destination.current = next;
+    decision.current?.showModal();
   }
 
-  useImperativeHandle(guard, () => next => {
-    if (canLeave() && (!hours.current || hours.current.leave())) next();
-  });
+  function resolve(intent: "save" | "discard" | "stay") {
+    decision.current?.close();
+    const next = destination.current;
+    destination.current = null;
+    if (!next) return;
+    if (intent === "discard") return next();
+    if (intent === "save") {
+      const form = editor.current?.querySelector("form");
+      if (!form?.reportValidity()) return;
+      destination.current = next;
+      form.requestSubmit();
+    }
+  }
+
+  useImperativeHandle(guard, () => leave);
   useEffect(() => {
     if (!dirty && !saving) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -179,7 +198,10 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   }
 
   function openEditor(id: string) {
-    if (!canLeave()) return;
+    leave(() => editService(id));
+  }
+
+  function editService(id: string) {
     setBase(dollars(catalog.services.find(item => item.id === id)?.currentPrice));
     setServiceId(id);
     setEditing(true);
@@ -193,6 +215,15 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
 
   return (
     <div className="workspace-columns service-settings" data-editing={editing}>
+      <dialog ref={decision} aria-labelledby="draft-question" onCancel={() => { destination.current = null; }}>
+        <h3 id="draft-question">Servicio con cambios sin guardar</h3>
+        <p>Puede continuar editando o guardar antes de salir.</p>
+        <div className="actions">
+          <button type="button" onClick={() => resolve("save")}>Guardar y continuar</button>
+          <button type="button" className="secondary" onClick={() => resolve("discard")}>Descartar y salir</button>
+          <button type="button" className="secondary" onClick={() => resolve("stay")}>Seguir editando</button>
+        </div>
+      </dialog>
       <section className="panel">
         <div hidden={editing}>
           <ServiceDirectory catalog={catalog} select={openEditor} selected={serviceId} />
@@ -208,14 +239,15 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
           {catalog.published && <p><a href={`/servicios/${slug}`} target="_blank" rel="noreferrer">Ver catálogo público</a></p>}
 
         </div>
-        {editing && <div className="service-editor" onChange={markDirty}>
+        {editing && <div ref={editor} className="service-editor" onChange={markDirty}>
           <button type="button" className="secondary" disabled={saving} onClick={() => {
-            if (!canLeave()) return;
+            leave(() => {
             setEditing(false);
             requestAnimationFrame(() => document.getElementById("search-service")?.focus());
             setDirty(false);
             setSaved("");
             creationKey.current = "";
+            });
           }}>← Regresar</button>
           <p className="eyebrow">Servicios › {service ? "Editar" : "Nuevo servicio"}</p>
           <h3 id="offer-heading" tabIndex={-1}>{service?.name ?? "Nuevo servicio"}</h3>
@@ -240,6 +272,9 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
                 quota: field(data, "period") ? { period: field(data, "period"), count: Number(data.get("quantity")) } : null },
             });
             await reload();
+          } catch (error) {
+            destination.current = null;
+            throw error;
           } finally {
             setSaving(false);
           }
@@ -248,6 +283,9 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
           setServiceId(result.id);
           creationKey.current = "";
           setSaved("Servicio guardado.");
+          const next = destination.current;
+          destination.current = null;
+          next?.();
         }}>
           <h4 className="offer-name">Detalle del servicio</h4>
           <label className="offer-name">Nombre del servicio<input name="name" defaultValue={service?.name ?? ""} minLength={3} maxLength={100} required /></label>

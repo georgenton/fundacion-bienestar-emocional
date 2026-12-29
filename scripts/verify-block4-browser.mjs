@@ -31,7 +31,7 @@ async function session(actor, mobile = false) {
     await page.getByLabel("Código TOTP").fill(await createOTP(base32.decode(actor.totpSecret)).totp());
     await button(page, "Verificar").click();
   }
-  await button(page, mobile ? "Mi cita" : actor === actors.finance ? "Economía" : "Casos").waitFor();
+  await button(page, mobile ? "Mi cita" : actor === actors.finance ? "Cobros" : "Casos").waitFor();
   return page;
 }
 async function patientModule(page, name) {
@@ -82,7 +82,7 @@ try {
   const care = await call(reception, "cases", { personId: actors.clinicalPatient.personId, serviceId: service.id, modality: "ONLINE" });
   await call(reception, `cases/${care.id}/assignments`, { professionalId: proId });
   await reception.reload();
-  await button(reception, "Agenda").click();
+  await button(reception, "Citas").click();
   await expand(reception, "Reservar cita");
   await reception.locator('select[name="caseId"]').selectOption(care.id);
   await reception.getByLabel("Profesional para la reserva").selectOption(proId);
@@ -117,7 +117,7 @@ try {
   await call(professional, `economy/evidence/${evidence.id}`, null, 404);
 
   phase = "verificar y aplicar importe parcial";
-  await button(finance, "Economía").click();
+  await button(finance, "Cobros").click();
   const cashReceipt = finance.locator("article").filter({ hasText: ref });
   await cashReceipt.getByRole("checkbox").check();
   await submit(finance, cashReceipt, "Verificar referencia", "economy/commands");

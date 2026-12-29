@@ -6,12 +6,14 @@ import type { Requester } from "./common";
 import { downloadEvidence, readEvidence } from "./payment-evidence";
 import { Loading, onForm, saveDownload, useAction, useResource } from "./clinical/shared";
 
+type Trial = { id: string; state: string; amountMinor: number };
 export type Obligation = {
+  trial?: string; canPay?: boolean; status?: string; live?: boolean; payerId?: string; holdExpiresAt?: string; attempts?: Trial[];
   id: string; appointmentId: string; referenceCode: string; serviceName: string; startsAt: string;
   amountMinor: number; solidarityMinor: number; appliedMinor: number; dueMinor: number; currency: string;
 };
 export type Receipt = {
-  id: string; obligationId: string | null; kind: "PAYMENT" | "DONATION"; amountMinor: number; currency: string; reference: string; verifiedAt: string | null;
+  id: string; obligationId: string | null; kind: "PAYMENT" | "DONATION"; amountMinor: number; currency: string; reference: string; verifiedAt: string | null; rejectedAt?: string | null;
   appliedMinor: number; refundedMinor: number;
   attachments: { id: string; title: string }[];
   applications: { id: string; obligationId: string; amountMinor: number; refundedMinor: number }[];
@@ -64,7 +66,8 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
   const form = (caption: string, submit: (row: FormData) => void, inputs: ReactNode) =>
     <form onSubmit={onForm(submit)}>{inputs}<button disabled={action.busy}>{caption}</button></form>;
   return <section className="panel clinical-stack">
-    <h2>Economía sintética</h2>
+    <h2>Cobros</h2>
+    <p>Ensayo local · USD. Las constancias de pago son documentos de prueba sin validez fiscal.</p>
     {action.feedback}
     {(staff || patient) && <>
       <h3>Obligaciones</h3>
@@ -74,6 +77,25 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
         <p>{row.serviceName}</p>
         <p>Precio acordado {money(row.amountMinor)} · Solidaridad {money(row.solidarityMinor)} · Aplicado {money(row.appliedMinor)}</p>
         <strong>Saldo {money(row.dueMinor)}</strong>
+        {row.status && <>
+          <p>{row.live ? row.status === "HELD" ? "Apartado hasta " + dateLabel(row.holdExpiresAt!) : "Cita confirmada"
+            : row.appliedMinor ? "Conciliación pendiente por cambio de cita" : "Fuera de plazo o cancelada"}</p>
+          {staff && <p>Pagador autorizado · {items.people.find(p => p.id === row.payerId)?.displayName ?? "Consulte la ficha"}</p>}
+          {row.live && row.dueMinor > 0 && !row.attempts?.some(item => item.state === "UNKNOWN") && staff &&
+            <button type="button" className="secondary" disabled={action.busy}
+              onClick={() => void perform("TRIAL_START", { obligationId: row.id })}>Iniciar pago de prueba</button>}
+          {row.attempts?.map(attempt => <div key={attempt.id}>
+            <p>Simulación · {money(attempt.amountMinor)} · {attempt.state === "APPROVED" ? "Ingreso registrado" :
+              attempt.state === "DECLINED" ? "Rechazado" : "Resultado incierto · Consultar antes de reintentar"}</p>
+            {verify && attempt.state !== "APPROVED" && form("Conciliar en simulador", data => void perform(get(data, "path"),
+              { attemptId: attempt.id, simulatedResult: get(data, "result") }), <>
+              <label>Vía del ensayo<select name="path"><option value="TRIAL_QUERY">Consulta del servidor</option>
+                <option value="TRIAL_NOTIFY">Notificación simulada</option></select></label>
+              <label>Resultado de prueba<select name="result"><option value="UNKNOWN">Pendiente</option>
+                <option value="APPROVED">Aprobado</option><option value="DECLINED">Rechazado</option></select></label>
+            </>)}
+          </div>)}
+        </>}
       </article>)}
       {(staff || patient) && items.obligations.length > 0 && <details>
         <summary>Declarar pago sintético</summary>
@@ -90,13 +112,17 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
         }), <><label>Persona donante<select name="payerId" required>{payers}</select></label>{referenceInput}{moneyInput}</>)}
       </details>}
       <h3>Declaraciones y comprobantes</h3>
+      <p>La constancia sintética acredita el ensayo de pago. Facturación electrónica pendiente.</p>
       {items.receipts.map(row => <article className="record" key={row.id}>
         <h4>{row.reference} · {row.kind === "DONATION" ? "Donación" : "Pago"}</h4>
-        <p>{money(row.amountMinor)} · {row.verifiedAt ? "Verificado manualmente" : "Declarado"}</p>
+        <p>{money(row.amountMinor)} · {row.verifiedAt ? (row.reference.startsWith("SYN-SIM-") ? "Verificado por simulador" : "Verificado manualmente") : row.rejectedAt ? "Rechazado" : "Declarado"}</p>
         {row.applications.map(entry => <p key={entry.id}>Aplicación {money(entry.amountMinor)} · {items.obligations.find(x => x.id === entry.obligationId)?.referenceCode ?? "Obligación"}</p>)}
         {row.attachments.map(file => <button key={file.id} type="button" className="secondary" onClick={() =>
           void action.run(() => downloadEvidence(request, file.id))}>Descargar {file.title}</button>)}
-        {!row.verifiedAt && <details><summary>Subir comprobante de prueba</summary>
+        {row.rejectedAt && <p>Transferencia rechazada · Puede presentar otra referencia.</p>}
+        {row.verifiedAt && row.kind === "PAYMENT" && row.amountMinor > row.appliedMinor + row.refundedMinor &&
+          <p role="status">Pendiente de conciliación o devolución · {money(row.amountMinor - row.appliedMinor - row.refundedMinor)}</p>}
+        {!row.rejectedAt && !row.verifiedAt && <details><summary>Subir comprobante de prueba</summary>
           {form("Guardar comprobante", values => void action.run(async () => {
             const file = await readEvidence(values.get("file"));
             const identity = JSON.stringify([row.id, file]);
@@ -106,7 +132,12 @@ export function EconomyPane({ request, capabilities, patient }: { request: Reque
             retries.current.delete(identity);
           }), <label>Archivo .txt UTF-8 de hasta 16 KiB<input name="file" type="file" required accept=".txt,text/plain" /></label>)}
         </details>}
-        {verify && !row.verifiedAt && form("Verificar referencia", () => void perform("VERIFY", { receiptId: row.id, confirmed: true }),
+        {verify && !row.verifiedAt && !row.rejectedAt && row.kind === "PAYMENT" &&
+          <details><summary>Revisar rechazo de transferencia</summary>
+          {form("Rechazar transferencia", () => void perform("REJECT_TRANSFER", { receiptId: row.id }),
+            <label><input type="checkbox" required />Validé el motivo de rechazo.</label>)}
+          </details>}
+        {verify && !row.rejectedAt && !row.verifiedAt && form("Verificar referencia", () => void perform("VERIFY", { receiptId: row.id, confirmed: true }),
           <label className="check"><input type="checkbox" required />Revisé la referencia y la evidencia disponible en la simulación.</label>)}
         {row.verifiedAt && <button type="button" className="secondary" onClick={() =>
           saveDownload(new Blob([`Constancia sintética de verificación (sin validez tributaria)\n${row.reference}\n${row.amountMinor} centavos USD\n${dateLabel(row.verifiedAt!)}\n`],

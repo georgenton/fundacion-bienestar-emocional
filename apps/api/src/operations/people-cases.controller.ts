@@ -39,6 +39,18 @@ export class PeopleCasesController {
     return this.people.inquiries(request.actor);
   }
 
+  @Get("booking-inquiries/:id/slots")
+  @Header("Cache-Control", "no-store, private")
+  alternatives(@Req() request: AuthenticatedRequest, @Param("id") id: string, @Query("date") date: unknown) {
+    return this.people.alternatives(request.actor, uuid(id), date);
+  }
+
+  @Post("booking-inquiries/:id/review")
+  @Header("Cache-Control", "no-store, private")
+  review(@Req() request: AuthenticatedRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.people.review(request.actor, uuid(id), body);
+  }
+
   @Post("cases")
   @Header("Cache-Control", "no-store, private")
   open(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
