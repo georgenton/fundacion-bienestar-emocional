@@ -419,7 +419,93 @@ try {
     await agenda.getByText("Registrar ausencia", { exact: true }).click();
     await agenda.getByLabel("Inicio de la ausencia").fill(testDay + "T10:00");
     await agenda.getByLabel("Fin de la ausencia").fill(testDay + "T14:00");
+    phase = "F56-UI-01 draft, explicit discard and write recovery";
+    const professionalFilter = agenda.getByLabel("Filtrar por profesional");
+    const startAbsence = agenda.getByLabel("Inicio de la ausencia");
+    const endAbsence = agenda.getByLabel("Fin de la ausencia");
+    const stays = async () => {
+      assert.equal(await professionalFilter.inputValue(), shared.accountId);
+      assert.equal(await startAbsence.inputValue(), testDay + "T10:00");
+      assert.equal(await endAbsence.inputValue(), testDay + "T14:00");
+      assert(await startAbsence.isVisible());
+    };
+    const endpointAbsence = "**/api/agenda/catalog/absences";
+    const submissions = [];
+    let continuePost, continueRead;
+    const releasePost = new Promise(done => { continuePost = done; });
+    const releaseRead = new Promise(done => { continueRead = done; });
+    let reloading = false;
+    const writing = Promise.withResolvers();
+    const reading = Promise.withResolvers();
+    await planner.route(endpointAbsence, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      submissions.push(route.request().postDataJSON());
+      const saved = await route.fetch();
+      assert.equal(saved.status(), 201);
+      if (submissions.length === 1) {
+        writing.resolve();
+        await releasePost;
+        return route.abort();
+      }
+      return route.fulfill({ response: saved });
+    });
+    const catalogUrl = "**/api/agenda/catalog";
+    await planner.route(catalogUrl, async route => {
+      if (route.request().method() !== "GET" || submissions.length < 2) return route.continue();
+      const response = await route.fetch();
+      if (!reloading) {
+        reloading = true;
+        reading.resolve();
+        await releaseRead;
+        return route.fulfill({ status: 503, json: { code: "TEMPORARY_FAILURE" } });
+      }
+      await route.fulfill({ response });
+    });
+    await confirmDiscard(planner, () => professionalFilter.selectOption(""), false);
+    await stays();
+    await confirmDiscard(planner, () => button(planner, "Casos").click(), false);
+    await stays();
+    await confirmDiscard(planner, () => planner.locator("#workspace-center").selectOption(horizon), false);
+    await stays();
+    await confirmDiscard(planner, () => button(planner, "Cerrar sesión").click(), false);
+    await stays();
+    assert.equal(submissions.length, 0);
+    await confirmDiscard(planner, () => professionalFilter.selectOption(""), true);
+    assert.equal(await startAbsence.count(), 0);
+    await professionalFilter.selectOption(shared.accountId);
+    await agenda.getByText(/Bloquear horarios · /).click();
+    await agenda.getByText("Registrar ausencia", { exact: true }).click();
+    assert.equal(await startAbsence.inputValue(), testDay + "T09:00");
+    await startAbsence.fill(testDay + "T10:00");
+    await endAbsence.fill(testDay + "T14:00");
+    await startAbsence.focus();
+    if (evidence) await snapshotForAudit(planner, "f56-borrador", 1440);
     await button(agenda, "Guardar ausencia").click();
+    await writing.promise;
+    await professionalFilter.selectOption("");
+    await button(planner, "Casos").click();
+    await stays();
+    continuePost();
+    await button(agenda, "Recuperar envío de ausencia").click();
+    await reading.promise;
+    await planner.locator("#workspace-center").selectOption(horizon);
+    await button(planner, "Cerrar sesión").click();
+    await stays();
+    assert.equal(await planner.locator("#workspace-center").inputValue(), foundation);
+    continueRead();
+    await button(agenda, "Reintentar consulta de ausencias").waitFor();
+    await stays();
+    await button(agenda, "Reintentar consulta de ausencias").click();
+    await agenda.getByText("Ausencia guardada. Revise las citas afectadas.", { exact: true }).waitFor();
+    assert.equal(submissions.length, 2);
+    assert.deepEqual(submissions[0], submissions[1]);
+    assert.equal(submissions[0].professionalId, shared.accountId);
+    assert.equal(await prisma.professionalAbsence.count({ where: { centerId: foundation, professionalId: shared.accountId,
+      startsAt: new Date(at(testDay, "10:00")), endsAt: new Date(at(testDay, "14:00")) } }), 1);
+    await call(desk, foundation, "agenda/catalog/absences", { ...submissions[0], endsAt: at(testDay, "15:00") }, 409);
+    await planner.unroute(endpointAbsence);
+    await planner.unroute(catalogUrl);
+    phase = "B2 absence conflicts and removal";
     await agenda.getByText("Citas que requieren resolución", { exact: true }).waitFor();
     await matrix.getByText(/Bloqueo · /).first().waitFor();
     assert.equal((await prisma.appointment.findUniqueOrThrow({ where: { id: confirmed.id } })).status, "CONFIRMED");

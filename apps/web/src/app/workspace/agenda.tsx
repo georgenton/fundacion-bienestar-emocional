@@ -1,7 +1,9 @@
 "use client";
 
+import type { RefObject } from "react";
+import type { Navigate } from "./journey/consultation";
 import { AbsencePanel } from "./absences";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { ApiError, dateLabel, clockLabel, explain, localDay, modalities, moveDay, tariffLabel, timeLabel, toInstant, timezone,
   type CaseSummary, type Catalog, type Modality, type Professional } from "../../lib/operations";
 import { field, ProfessionalOptions, SubmitForm, type Requester } from "./common";
@@ -111,9 +113,12 @@ function Calendar({ day, weekly, rows, catalog, filter, onDay }: {
 const days = new Intl.DateTimeFormat("es-EC", { timeZone: "UTC", dateStyle: "full" });
 
 export function Agenda({
-  request, catalog, canManage, ledger, initialCase, cases, reload, configure, administrator,
-}: { request: Requester; catalog: Catalog; canManage: boolean; ledger: boolean; initialCase: string; cases: CaseSummary[];
+  guard, request, catalog, canManage, ledger, initialCase, cases, reload, configure, administrator,
+}: { guard: RefObject<Navigate | null>; request: Requester; catalog: Catalog; canManage: boolean; ledger: boolean; initialCase: string; cases: CaseSummary[];
   reload: (() => Promise<Catalog>) | undefined; configure: (id: string) => void; administrator: boolean }) {
+  const absence = useRef<(() => boolean) | null>(null);
+  const canLeave = () => !absence.current || absence.current();
+  useImperativeHandle(guard, () => next => { if (canLeave()) next(); });
   const [day, setDay] = useState(() => localDay());
   const [view, setView] = useState("1");
   const range = view === "list" ? 7 : Number(view);
@@ -186,7 +191,7 @@ export function Agenda({
       <div className="agenda-toolbar">
         <label>Fecha de la agenda<input type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); }} /></label>
         <label>Vista<select value={view} onChange={event => setView(event.target.value)}><option value={1}>Diaria</option><option value={7}>Semanal</option><option value="list">Lista de siete días</option></select></label>
-        {canManage ? <label>Filtrar por profesional<select value={filter} onChange={event => setFilter(event.target.value)}>
+        {canManage ? <label>Filtrar por profesional<select value={filter} onChange={event => { if (canLeave()) setFilter(event.target.value); }}>
           <ProfessionalOptions professionals={professionals} placeholder="Todos los profesionales" />
         </select></label> : null}
         <div className="actions">
@@ -203,7 +208,7 @@ export function Agenda({
           <option value="">Todos los consultorios</option>
           {rooms.map(name => <option key={name} value={name}>{name}</option>)}
         </select></label>
-        <button type="button" className="secondary" onClick={() => { setFilter(""); setState(""); setRoom(""); }}>Quitar filtros</button>
+        <button type="button" className="secondary" onClick={() => { if (!canLeave()) return; setFilter(""); setState(""); setRoom(""); }}>Quitar filtros</button>
         <button type="button" className="secondary" onClick={() => setDay(localDay())}>Hoy</button>
       </div>
       {reload && <div className="agenda-links">
@@ -215,7 +220,7 @@ export function Agenda({
         {chosenProfessional && <details key={chosenProfessional.id} className="action-details">
           <summary>Bloquear horarios · {chosenProfessional.person.displayName}</summary>
           <p>La ausencia impide nuevas citas durante el intervalo. Revise las afectadas antes de reprogramar.</p>
-          <AbsencePanel day={day} professional={chosenProfessional} request={request} reload={reload} />
+          <AbsencePanel protection={absence} day={day} professional={chosenProfessional} request={request} reload={reload} />
         </details>}
       </div>}
       {canManage ? <details className="action-details" open={Boolean(initialCase)}>
@@ -228,6 +233,7 @@ export function Agenda({
             setEstimate({ ...price, input: fingerprint });
             return "Revise la tarifa vigente para la fecha elegida antes de apartar.";
           }
+          if (!canLeave()) return;
           const held = await mutate("hold", { ...selection, quote: estimate.quote });
           setEstimate(undefined);
           setFilter("");

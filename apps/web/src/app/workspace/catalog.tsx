@@ -154,12 +154,14 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   const [formRevision, setFormRevision] = useState(0);
 
   const hours = useRef<{ leave: () => boolean } | null>(null);
+  const absence = useRef<(() => boolean) | null>(null);
   const decision = useRef<HTMLDialogElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   const destination = useRef<(() => void) | null>(null);
 
   function leave(next: () => void) {
     if (saving || decision.current?.open || (hours.current && !hours.current.leave())) return;
+    if (absence.current && !absence.current()) return;
     if (!dirty) return next();
     destination.current = next;
     decision.current?.showModal();
@@ -353,7 +355,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
       <section className="panel">
         <div className="section-heading"><h2 id="professional-hours" tabIndex={-1}>Disponibilidad</h2><small>America/Guayaquil</small></div>
         <label>Profesional para configurar<select value={professionalId} onChange={event => {
-          setProfessionalId(event.target.value);
+          if (!absence.current || absence.current()) setProfessionalId(event.target.value);
         }}><ProfessionalOptions professionals={catalog.professionals} /></select></label>
         {professional ? <>
           <div className="action-details">
@@ -378,7 +380,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
               <label>Disponibilidad<select name="enabled"><option value="true">Disponible</option><option value="false">No disponible</option></select></label>
             </SubmitForm>
           </div>
-          <AbsencePanel key={professional.id} professional={professional} request={request} reload={reload} />
+          <AbsencePanel protection={absence} key={professional.id} professional={professional} request={request} reload={reload} />
         </> : <p className="muted">Seleccione un profesional habilitado para configurar su horario y ausencias.</p>}
       </section>
     </div>

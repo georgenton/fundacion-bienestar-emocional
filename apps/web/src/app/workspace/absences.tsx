@@ -1,31 +1,94 @@
-import { useState } from "react";
-import { dateLabel, explain, toInstant, type Absence, type Professional } from "../../lib/operations";
+import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
+import { ApiError, dateLabel, explain, toInstant, type Absence, type Professional } from "../../lib/operations";
 import { field, SubmitForm, type Requester } from "./common";
 
 type AbsenceConflicts = Absence & {
   conflicts: { id: string; startsAt: string; endsAt: string; status: string; careCase: { referenceCode: string } }[];
 };
 
-export function AbsencePanel({ professional, request, reload, day }: {
+
+export type AbsenceGuard = RefObject<(() => boolean) | null>;
+
+type Attempt = {
+  professionalId: string; startsAt: string; endsAt: string; requestId: string;
+  written?: AbsenceConflicts;
+};
+
+export function AbsencePanel({ professional, request, reload, day, protection }: {
   professional: Professional; request: Requester; reload: () => Promise<unknown>; day?: string;
+  protection: AbsenceGuard;
 }) {
   const [conflicts, setConflicts] = useState<AbsenceConflicts>();
   const [error, setError] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [retry, setRetry] = useState("");
+  const pending = useRef<Attempt>(undefined);
+  const busy = useRef(false);
+  const form = useRef<HTMLDivElement>(null);
+
+  function clear() {
+    pending.current = undefined;
+    setDirty(false);
+    setRetry("");
+    form.current?.querySelector("form")?.reset();
+  }
+
+  useImperativeHandle(protection, () => () => {
+    if (busy.current) return false;
+    if (!dirty && !pending.current) return true;
+    const warning = pending.current
+      ? "Hay una operación pendiente de verificar. Podría estar guardada. ¿Descartar la recuperación y salir?"
+      : "¿Descartar el intervalo de ausencia sin guardar de " + professional.person.displayName + "?";
+    if (!window.confirm(warning)) return false;
+    clear();
+    return true;
+  });
+
+  useEffect(() => {
+    if (!dirty && !retry) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, retry]);
+
   return <>
     <details className="action-details">
       <summary>Registrar ausencia</summary>
-      <SubmitForm label="Guardar ausencia" submit={async (data, form) => {
-        const result = await request<AbsenceConflicts>("agenda/catalog/absences", {
-          professionalId: professional.id, startsAt: toInstant(field(data, "start")), endsAt: toInstant(field(data, "end")),
-        });
-        setConflicts(result);
-        form.reset();
-        await reload();
-        return result.conflicts.length ? "Ausencia guardada. Revise las citas afectadas." : "Ausencia guardada sin citas afectadas.";
-      }}>
-        <label>Inicio de la ausencia<input type="datetime-local" name="start" defaultValue={day && day + "T09:00"} required /></label>
-        <label>Fin de la ausencia<input type="datetime-local" name="end" defaultValue={day && day + "T10:00"} required /></label>
-      </SubmitForm>
+      <div ref={form} onChange={() => setDirty(true)}>
+        <SubmitForm label={retry || "Guardar ausencia"} submit={async data => {
+          const attempt = pending.current ?? {
+            professionalId: professional.id, startsAt: toInstant(field(data, "start")),
+            endsAt: toInstant(field(data, "end")), requestId: crypto.randomUUID(),
+          };
+          busy.current = true;
+          pending.current = attempt;
+          try {
+            if (!attempt.written) {
+              const result = await request<AbsenceConflicts>("agenda/catalog/absences", attempt);
+              if (!result?.id || !Array.isArray(result.conflicts)) throw new Error();
+              attempt.written = result;
+              setConflicts(result);
+            }
+            await reload();
+            clear();
+            return attempt.written.conflicts.length ? "Ausencia guardada. Revise las citas afectadas." : "Ausencia guardada sin citas afectadas.";
+          } catch (problem) {
+            if (attempt.written) setRetry("Reintentar consulta de ausencias");
+            else if (problem instanceof ApiError && problem.status >= 400 && problem.status < 500) {
+              pending.current = undefined;
+              setRetry("");
+            } else setRetry("Recuperar envío de ausencia");
+            throw problem;
+          } finally {
+            busy.current = false;
+          }
+        }}>
+          <label>Inicio de la ausencia<input type="datetime-local" name="start" readOnly={!!retry} defaultValue={day && day + "T09:00"} required /></label>
+          <label>Fin de la ausencia<input type="datetime-local" name="end" readOnly={!!retry} defaultValue={day && day + "T10:00"} required /></label>
+        </SubmitForm>
+        {retry && <p className="muted">{retry.startsWith("Reintentar") ? "Guardada. Falta actualizar el horario." :
+          "Resultado incierto. Recupere el mismo envío para evitar otra ausencia."}</p>}
+      </div>
     </details>
     {professional.absences.length ? <ul className="compact-list">
       {professional.absences.map(absence => (
