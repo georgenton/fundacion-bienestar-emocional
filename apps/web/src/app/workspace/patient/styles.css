@@ -91,6 +91,12 @@ main:has(> .patient-portal) > .environment { margin: 0; padding: 7px 12px; font-
   border-radius: 16px;
   padding: 16px;
 }
+.patient-request { display: grid; min-width: 0; gap: 8px; padding-top: 14px; border-top: 1px solid var(--j-line); overflow-wrap: anywhere; }
+.patient-request-actions { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.patient-request-actions .patient-label { display: grid; gap: 6px; }
+.patient-request-actions :is(select, input[type=date]) { width: 100%; }
+.patient-request-actions input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
+.patient-request-actions:empty { display: none; }
 .patient-appointment .patient-time { display: block; color: var(--j-accent); font-size: 40px; line-height: 1.1; font-weight: 700; }
 .patient-appointment .patient-avatar { width: 44px; height: 44px; }
 .patient-appointment-balance { flex-wrap: wrap; justify-content: space-between; border-top: 1px solid var(--j-line); padding-top: 8px; }

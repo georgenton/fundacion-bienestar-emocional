@@ -57,6 +57,9 @@ export function Inquiry({ option, slug, choices, lock, draft, revise }: {
   if (outcome === "linkedLater") return <section role="status">
     <h3>Solicitud pendiente de vinculación</h3><p>Recepción debe verificar la identidad, la representación y el cupo.
       La franja sigue libre hasta que el centro cree el apartado.</p>
+    <p>Para continuar, inicie sesión con la cuenta verificada del centro y consulte Mi cita → Mis solicitudes.
+      Sin cuenta vinculada, solicite a recepción la activación habitual de prueba.</p>
+    <a href="/">Entrar a mi portal</a>
     <h3>Pago de ensayo</h3>
     <p>{slot?.amountMinor === 0 ? "Consulta gratuita." : "Cotización solicitada · " + tariffLabel(slot!.amountMinor)}
       {" "}Simulación sin cargo. La solicitud aún requiere revisión.</p>

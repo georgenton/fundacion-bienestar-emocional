@@ -18,6 +18,28 @@ export class AppointmentsController {
     return this.appointments.list(request.actor, start, end, professional);
   }
 
+  @Get("my/inquiries")
+  @Header("Cache-Control", "private, no-store")
+  myRequests(@Req() req: AuthenticatedRequest) {
+    return this.appointments.myRequests(req.actor);
+  }
+
+  @Get("my/inquiries/:id/options")
+  @Header("Cache-Control", "private, no-store")
+  alternatives(@Req() req: AuthenticatedRequest, @Param("id") id: string, @Query("date") date: unknown) {
+    return this.appointments.choices(req.actor, uuid(id), date);
+  }
+
+  @Post("my/inquiries/:id/hold")
+  myHold(@Req() req: AuthenticatedRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.appointments.holdFromPortal(req.actor, uuid(id), body);
+  }
+
+  @Post("my/inquiries/:id/confirm")
+  myConfirm(@Req() req: AuthenticatedRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.appointments.confirmFromPortal(req.actor, uuid(id), body);
+  }
+
   @Get("journey")
   @Header("Cache-Control", "no-store, private")
   journey(@Req() request: AuthenticatedRequest, @Query("start") start: unknown, @Query("end") end: unknown) {

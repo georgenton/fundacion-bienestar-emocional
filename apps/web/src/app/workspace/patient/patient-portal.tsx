@@ -8,6 +8,7 @@ import { useResource } from "../clinical/shared";
 import type { Requester } from "../common";
 import type { Obligation } from "../economy";
 import { VideoAccess } from "../portal";
+import { PatientRequests } from "./requests";
 import { PatientAccount, portalMoney, type PatientEconomy } from "./account";
 
 type Appointment = {
@@ -41,6 +42,7 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
   const obligation = appointment && !economy.error
     ? economy.value?.obligations.find(item => item.appointmentId === appointment.id) : undefined;
   const options = useRef<HTMLDetailsElement>(null);
+  const [selectedCharge, setSelectedCharge] = useState("");
 
   function refresh() { setRevision(value => value + 1); }
   function switchTo(id: string) {
@@ -70,6 +72,10 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
           <div className="patient-section-heading">
             <h2>Mi cita</h2><button type="button" className="patient-button quiet" onClick={refresh}>Actualizar cita</button>
           </div>
+          <PatientRequests request={request} revision={revision} refresh={refresh} openAccount={charge => {
+            setSelectedCharge(charge);
+            switchTo("patient-account");
+          }} />
           {schedule.error && <p className="patient-notice danger" role="alert">{schedule.error}</p>}
           {!schedule.value && !schedule.error && <p role="status">Consultando su agenda…</p>}
           {appointment && <NextAppointment key={`${appointment.id}-${revision}`} appointment={appointment} obligation={obligation}
@@ -87,7 +93,7 @@ export function PatientPortal({ request, accountId, name, pane, modules, select,
           </section>}
         </section>
         <section className="patient-section" hidden={pane !== "patient-account"} aria-label="Mi cuenta">
-          <PatientAccount value={economy.value} error={economy.error} paymentAttempts={paymentAttempts}
+          <PatientAccount key={selectedCharge} preferredCharge={selectedCharge} value={economy.value} error={economy.error} paymentAttempts={paymentAttempts}
             appointmentId={appointment?.id} request={request} refresh={refresh} />
         </section>
         {children}

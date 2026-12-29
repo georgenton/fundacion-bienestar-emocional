@@ -14,12 +14,13 @@ const amountDisplay = new Intl.NumberFormat("es-EC", { minimumFractionDigits: 2,
 export const portalMoney = (cents: number, currency: string) => `${currency} ${amountDisplay.format(cents / 100)}`;
 const waiting = "Pago declarado · pendiente de revisión";
 
-export function PatientAccount({ value, error, appointmentId, request, refresh, paymentAttempts }: {
+export function PatientAccount({ value, error, appointmentId, request, refresh, paymentAttempts, preferredCharge }: {
+  preferredCharge: string;
   value: PatientEconomy | undefined; error: string; appointmentId: string | undefined;
   request: Requester; refresh: () => void;
   paymentAttempts: () => Map<string, string>;
 }) {
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(preferredCharge);
   const [formOpen, setFormOpen] = useState(false);
   const [dollars, setDollars] = useState("");
   const [reference, setReference] = useState("");
