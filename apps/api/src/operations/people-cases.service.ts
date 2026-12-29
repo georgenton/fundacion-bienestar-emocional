@@ -1,13 +1,15 @@
+import { revisionWrite } from "../agenda/revision-write.js";
+import { optionKey } from "../agenda/public-slots.js";
 import { randomUUID } from "node:crypto";
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { activeRole, caseActions, capabilities, localName, localPerson, type ActorContext } from "@fbe/access-policy";
 import { AppointmentModality, centerPrisma as prisma } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { agendaTransaction } from "../agenda/agenda-transaction.js";
-import { choice, instant, invalid, object, syntheticEmail, text, uuid } from "./input.js";
+import { choice, documentKey, instant, integer, invalid, object, syntheticEmail, text, uuid } from "./input.js";
 
 const personSummary = (centerId: string) => ({
-  id: true, displayName: true, contactEmail: true, createdAt: true,
+  id: true, displayName: true, contactEmail: true, createdAt: true, administrativeVersion: true, documentKey: true,
   memberships: { where: { centerId }, select: { status: true, account: { select: { id: true, status: true } } } },
 } as const);
 function displayPerson<T extends { memberships: readonly { status: string; account: { id: string; status: string } }[] }>({
@@ -30,6 +32,7 @@ export class PeopleCasesService {
         ...(term ? { OR: [
           { displayName: { contains: term, mode: "insensitive" as const } },
           { contactEmail: { contains: term, mode: "insensitive" as const } },
+          { documentKey: { equals: term.toUpperCase().replace(/[ -]/g, "") } },
         ] } : {}),
       },
       orderBy: [{ displayName: "asc" }, { id: "asc" }],
@@ -83,13 +86,67 @@ export class PeopleCasesService {
     const input = object(body);
     const displayName = text(input.displayName, 3, 120);
     const contactEmail = input.contactEmail ? syntheticEmail(input.contactEmail) : null;
-    return prisma.$transaction(async (db) => {
-      await this.policy.requireCurrentCapability(db, actor, capability, new Date());
+    const document = input.document ? documentKey(input.document) : null;
+    return agendaTransaction(async (db, now) => {
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      if (document && await db.person.findFirst({ where: { centerId: actor.centerId, documentKey: document } })) {
+        throw new ConflictException({ code: "DOCUMENT_IN_USE" });
+      }
       const person = await db.person.create({
-        data: { displayName, contactEmail, synthetic: true }, select: personSummary(actor.centerId),
+        data: { displayName, contactEmail, documentKey: document, synthetic: true }, select: personSummary(actor.centerId),
       });
       await this.policy.recordOperation(db, actor, capability, "PERSON_REGISTER", "Person", person.id);
       return displayPerson(person);
+    });
+  }
+
+  async editPerson(actor: ActorContext, id: string, body: unknown) {
+    const capability = capabilities.personManage;
+    await this.policy.requireCapability(actor, capability, "Person", id);
+    const input = object(body);
+    const displayName = text(input.displayName, 3, 120);
+    const contactEmail = input.contactEmail ? syntheticEmail(input.contactEmail) : null;
+    const version = integer(input.version, 0, 2_147_483_646);
+    const document = input.document ? documentKey(input.document) : undefined;
+    return agendaTransaction(async (db, now) => {
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      return revisionWrite(db, actor, "PERSON_ADMIN_EDIT", input.requestId,
+        { id, version, displayName, contactEmail, document }, async () => {
+          const where = { id, centerId: actor.centerId, archivedAt: null, synthetic: true };
+          const person = await db.person.findFirst({ where, select: { documentKey: true } });
+          if (!person) throw personNotAvailable();
+          if (document && person.documentKey && person.documentKey !== document) invalid("IDENTITY_REVIEW_REQUIRED");
+          if (document && await db.person.findFirst({ where: { centerId: actor.centerId, documentKey: document, id: { not: id } } })) {
+            throw new ConflictException({ code: "DOCUMENT_IN_USE" });
+          }
+          const result = await db.person.updateMany({
+            where: { ...where, administrativeVersion: version },
+            data: { displayName, contactEmail, documentKey: document ?? person.documentKey, administrativeVersion: { increment: 1 } },
+          });
+          if (!result.count) throw new ConflictException({ code: "PERSON_STALE" });
+          await this.policy.recordOperation(db, actor, capability, "PERSON_ADMIN_EDIT", "Person", id);
+          return { version: version + 1 };
+        });
+    });
+  }
+
+  async inquiries(actor: ActorContext) {
+    const capability = capabilities.personManage;
+    await this.policy.requireCapability(actor, capability, "Person");
+    return prisma.$transaction(async db => {
+      await this.policy.requireCurrentCapability(db, actor, capability, new Date());
+      const rows = await db.bookingInquiry.findMany({
+        where: { centerId: actor.centerId }, orderBy: { createdAt: "desc" }, take: 50,
+        select: { requestId: true, documentKey: true, email: true, represented: true, amountMinor: true,
+          modality: true, startsAt: true, optionKey: true },
+      });
+      await this.policy.recordOperation(db, actor, capability, "INQUIRY_LIST", "Person", undefined, { resultCount: rows.length });
+      const options = await db.serviceProfessional.findMany({
+        where: { service: { centerId: actor.centerId } },
+        select: { serviceId: true, professionalId: true, service: { select: { name: true } } },
+      });
+      const labels = new Map(options.map(option => [optionKey(actor.centerId, option.serviceId, option.professionalId), option.service.name]));
+      return rows.map(({ optionKey, ...row }) => ({ ...row, service: labels.get(optionKey) ?? "Oferta retirada" }));
     });
   }
 

@@ -87,7 +87,10 @@ try {
   await reception.locator('select[name="caseId"]').selectOption(care.id);
   await reception.getByLabel("Profesional para la reserva").selectOption(proId);
   await reception.getByLabel("Inicio de la cita").fill(`${day}T13:00`);
+  const estimate = await submit(reception, reception, "Revisar disponibilidad y precio", "agenda/appointments/quote");
+  assert.equal(estimate.amountMinor, 4000);
   const held = await submit(reception, reception, "Crear reserva temporal", "agenda/appointments/hold");
+  assert.equal(held.amountMinor, estimate.amountMinor);
   const card = reception.locator("article.appointment").filter({ hasText: service.name });
   await expand(card, "Acciones de cita");
   const booking = await submit(reception, card, "Confirmar cita", `agenda/appointments/${held.id}/confirm`);

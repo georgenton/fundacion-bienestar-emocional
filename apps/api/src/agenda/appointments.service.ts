@@ -1,8 +1,9 @@
-import { checkCapacity } from "./availability.js";
+import { optionKey, quoteVersion } from "./public-slots.js";
+import { checkCapacity, professionalEligibility } from "./availability.js";
 import { enqueueReminder } from "@fbe/worker";
 import { createHash } from "node:crypto";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { activeAccount, activePeriod, appointmentScope, capabilities, caseActions, localName, localPerson, type ActorContext } from "@fbe/access-policy";
+import { activePeriod, appointmentScope, capabilities, caseActions, localName, localPerson, type ActorContext } from "@fbe/access-policy";
 import { CancellationParty, Prisma, centerPrisma as prisma, currentCenter, type Appointment, type AppointmentModality } from "@fbe/database";
 import { AccessPolicyService } from "../access/access-policy.service.js";
 import { choice, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
@@ -133,28 +134,53 @@ export class AppointmentsService {
     })) };
   }
 
+  async quote(actor: ActorContext, body: unknown) {
+    const input = object(body);
+    const caseId = uuid(input.caseId);
+    const professionalId = uuid(input.professionalId);
+    const startsAt = instant(input.startsAt);
+    await this.policy.requireCapability(actor, capability, "Appointment");
+    return agendaTransaction(async (db, now) => {
+      await this.policy.requireCurrentCapability(db, actor, capability, now);
+      const { slot, price, service, modality } = await this.prepare(db, now, caseId, professionalId, startsAt);
+      await this.policy.recordOperation(db, actor, capability, "APPOINTMENT_ESTIMATE", "CareCase", caseId);
+      return { ...price, modality, durationMinutes: service.durationMinutes, endsAt: slot.endsAt, marginMinutes: service.marginMinutes };
+    });
+  }
+
+  private async prepare(db: Prisma.TransactionClient, now: Date, caseId: string, professionalId: string, startsAt: Date) {
+    requireFuture(startsAt, now);
+    const { service, modality } = await this.requireCase(db, caseId);
+    const slot = slotFor(professionalId, startsAt, service.durationMinutes, service.marginMinutes);
+    const tariff = await db.serviceTariff.findFirst({
+      where: { serviceId: service.id, startsAt: { lte: startsAt } },
+      orderBy: { startsAt: "desc" },
+    });
+    if (!tariff) invalid("SERVICE_TARIFF_REQUIRED");
+    const override = await this.requireAvailable(db, now, caseId, service.id, slot);
+    const room = await checkCapacity(db, now, slot, service.id, modality, caseId);
+    const amountMinor = override ?? tariff.amountMinor;
+    const quote = quoteVersion(optionKey(currentCenter(), service.id, professionalId), slot.startsAt, modality,
+      tariff.id, amountMinor, tariff.currency, service.name, service.durationMinutes, service.marginMinutes);
+    return { service, modality, slot, tariff, room, price: { amountMinor, currency: tariff.currency, quote } };
+  }
+
   hold(actor: ActorContext, body: unknown) {
     const input = object(body);
     const caseId = uuid(input.caseId);
     const professionalId = uuid(input.professionalId);
     const startsAt = instant(input.startsAt);
-    return this.mutate(actor, input.requestId, "APPOINTMENT_HOLD", { caseId, professionalId, startsAt },
-      async (db, now) => {
-        requireFuture(startsAt, now);
-        const { service, modality } = await this.requireCase(db, caseId);
-        const slot = slotFor(professionalId, startsAt, service.durationMinutes, service.marginMinutes);
-        const tariff = await db.serviceTariff.findFirst({
-          where: { serviceId: service.id, startsAt: { lte: startsAt } },
-          orderBy: { startsAt: "desc" },
-        });
-        if (!tariff) invalid("SERVICE_TARIFF_REQUIRED");
-        const priceMinor = await this.requireAvailable(db, now, caseId, service.id, slot);
-        const room = await checkCapacity(db, now, slot, service.id, modality, caseId);
+    const accepted = input.quote === undefined ? null : text(input.quote, 64, 64);
+    return this.mutate(actor, input.requestId, "APPOINTMENT_HOLD", {
+      caseId, professionalId, startsAt, ...(accepted ? { quote: accepted } : {}),
+    }, async (db, now) => {
+        const { service, modality, slot, tariff, room, price } = await this.prepare(db, now, caseId, professionalId, startsAt);
+        if (accepted && accepted !== price.quote) conflict("SERVICE_QUOTE_CHANGED");
         return db.appointment.create({
           data: {
             ...slot, room, roomCenterId: room ? currentCenter() : null, caseId, serviceId: service.id, tariffId: tariff.id, serviceName: service.name, modality,
             durationMinutes: service.durationMinutes, marginMinutes: service.marginMinutes,
-            currency: tariff.currency, amountMinor: priceMinor ?? tariff.amountMinor, createdByAccountId: actor.accountId,
+            currency: tariff.currency, amountMinor: price.amountMinor, createdByAccountId: actor.accountId,
             holdExpiresAt: new Date(Math.min(now.getTime() + holdDuration, startsAt.getTime())),
           },
           select: appointmentFields(),
@@ -323,13 +349,12 @@ export class AppointmentsService {
     const eligible = await db.serviceProfessional.findFirst({
       where: {
         professionalId, serviceId, enabled: true,
-        professional: {
-          AND: [activeAccount("PROFESSIONAL", now), activeAccount("PROFESSIONAL", startsAt)],
-        },
       },
       select: { priceMinor: true },
     });
-    if (!eligible) invalid("PROFESSIONAL_NOT_ELIGIBLE");
+    if (!eligible || !(await professionalEligibility(db, professionalId, now))(startsAt)) {
+      invalid("PROFESSIONAL_NOT_ELIGIBLE");
+    }
 
     const assignment = await db.caseAssignment.findFirst({
       where: {

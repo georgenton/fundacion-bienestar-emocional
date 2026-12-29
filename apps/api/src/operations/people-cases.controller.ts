@@ -27,6 +27,18 @@ export class PeopleCasesController {
     return this.people.createPerson(request.actor, body);
   }
 
+  @Post("people/:id/administrative")
+  @Header("Cache-Control", "no-store, private")
+  edit(@Req() request: AuthenticatedRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.people.editPerson(request.actor, uuid(id), body);
+  }
+
+  @Get("booking-inquiries")
+  @Header("Cache-Control", "no-store, private")
+  inquiries(@Req() request: AuthenticatedRequest) {
+    return this.people.inquiries(request.actor);
+  }
+
   @Post("cases")
   @Header("Cache-Control", "no-store, private")
   open(@Req() request: AuthenticatedRequest, @Body() body: unknown) {

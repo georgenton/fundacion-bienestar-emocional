@@ -55,3 +55,17 @@ export function syntheticEmail(value: unknown): string {
   if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@example\.test$/.test(email)) invalid("SYNTHETIC_EMAIL_REQUIRED");
   return email;
 }
+
+// Only synthetic documents are accepted, even in the private administrative form.
+export function documentKey(value: unknown): string {
+  const input = object(value);
+  const type = choice(input.type, ["ID", "PASSPORT"]);
+  const country = text(input.country, 2, 2).toUpperCase();
+  const number = text(input.number, 5, 24).toUpperCase().replace(/[ -]/g, "");
+  if (type === "ID") {
+    if (country !== "EC" || !/^000\d{7}$/.test(number)) invalid("TEST_PERSON_DOCUMENT");
+  } else if (!/^[A-Z]{2}$/.test(country) || !/^SYN[A-Z0-9]{3,15}$/.test(number)) {
+    invalid("TEST_PERSON_DOCUMENT");
+  }
+  return [type, country, number].join("/");
+}

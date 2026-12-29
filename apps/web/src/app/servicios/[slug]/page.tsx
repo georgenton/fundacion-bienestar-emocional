@@ -1,5 +1,6 @@
 "use client";
 
+import { Inquiry } from "./inquiry";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { apiBaseUrl } from "../../../lib/auth-client";
@@ -9,7 +10,7 @@ import "./catalog.css";
 
 type Offer = {
   name: string; publicDescription: string; amountMinor: number; durationMinutes: number;
-  modalities: Modality[]; professionals: { name: string; amountMinor: number }[];
+  modalities: Modality[]; professionals: { option: string; name: string; amountMinor: number }[];
 };
 type Directory = { name: string; specialty?: string; interests?: string; province?: string; city?: string; address?: string; monogram?: boolean;
   contact?: { email: string; phone: string; whatsapp: string }; color: string | null; services: Offer[] };
@@ -52,6 +53,15 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
   const appearance = useAppearance(`public-${slug}`);
   const [selected, setSelected] = useState<Offer>();
   const services = directory.services;
+  // The anonymous draft never leaves this center-bound component.
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!Object.keys(draft).length) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draft]);
+  const [locked, setLocked] = useState(false);
   const [personIndex, setPersonIndex] = useState<number>();
   return <main className="journey-shell public-catalog" data-theme={appearance.theme}>
     <header>
@@ -76,7 +86,7 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
         selected.professionals.length === 1 ? "Profesional disponible" : "Elija un profesional"}</h1>
       {!selected && services.length > 0 && <p>Elija el tipo de consulta que necesita.</p>}
       {selected ? <>
-        <button className="secondary" onClick={() => {
+        <button className="secondary" disabled={locked} onClick={() => {
           setSelected(undefined);
           requestAnimationFrame(() => document.getElementById(`option-${services.indexOf(selected)}`)?.focus());
         }}>Volver a servicios</button>
@@ -86,7 +96,7 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
           {personIndex !== undefined && <p className="effective-price">
             Precio por sesión <strong>{tariffLabel(selected.professionals[personIndex]!.amountMinor)}</strong>
           </p>}
-          <fieldset className="catalog-options">
+          <fieldset className="catalog-options" disabled={locked}>
             <legend>Profesionales y precios por sesión</legend>
             {selected.professionals.map((person, index) =>
               <label key={index}>
@@ -94,9 +104,8 @@ function DirectoryView({ directory, slug }: { directory: Directory; slug: string
                 <span>{person.name}</span><strong>{tariffLabel(person.amountMinor)}</strong>
               </label>)}
           </fieldset>
-          {personIndex !== undefined && <p role="status">
-            Seleccionó a {selected.professionals[personIndex]?.name}. La reserva pública sigue pendiente en este ensayo.
-          </p>}
+          {personIndex !== undefined && <Inquiry key={selected.professionals[personIndex]!.option}
+            slug={slug} option={selected.professionals[personIndex]!.option} choices={selected.modalities} lock={setLocked} draft={draft} revise={setDraft} />}
         </article>
       </> : <>
         {!services.length && <p role="status">Por ahora no hay servicios publicados.</p>}
