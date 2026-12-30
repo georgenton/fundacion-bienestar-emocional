@@ -293,8 +293,12 @@ try {
   await heading(professional, "Mi jornada").waitFor();
   await openNote(professional, care.referenceCode);
   await professional.getByText("Atención concluida. Documentación pendiente.").waitFor();
+  assert.equal(await professional.locator(".journey-note-meta").count(), 1);
+  assert.equal(await note(professional).inputValue(), editText);
   await button(professional, "Validar nota").click();
   await professional.getByRole("status").filter({ hasText: "Nota validada" }).waitFor();
+  assert.equal(await professional.locator(".journey-note-meta").count(), 1);
+  assert.equal(await professional.getByText(/^La nota está cerrada\./).count(), 1);
   await professional.getByText("Añadir adenda", { exact: true }).click();
   await professional.getByLabel("Motivo de la adenda").fill("Aclaración de prueba");
   await professional.getByLabel("Texto añadido").fill("Corrección ficticia registrada como adenda.");

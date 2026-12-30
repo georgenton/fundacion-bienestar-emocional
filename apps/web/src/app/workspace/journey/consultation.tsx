@@ -349,11 +349,6 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         </div>
         <div className="journey-note-meta">
           <strong>{appointment.caseCode}</strong>
-          <span>{saved ? "Versión " + saved.version + " · " + dateLabel(saved.recordedAt) : "Texto de prueba en esta sesión"}</span>
-        </div>
-        {saved?.status === "VALIDATED" && <p className="journey-muted">La nota está cerrada. Para corregirla añada una adenda.</p>}
-        <div className="journey-note-meta">
-          <strong>{appointment.caseCode}</strong>
           <span>{saved ? "Versión " + saved.version + " · " + dateLabel(saved.recordedAt)
             : "El texto se conserva en esta vista hasta que lo guarde."}</span>
         </div>
