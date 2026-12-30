@@ -15,6 +15,7 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
   const submitting = useRef(false);
   const committed = useRef<HTMLFormElement>(undefined);
   const [busy, setBusy] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [awaitingRead, setAwaitingRead] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -56,6 +57,7 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
       setDirty(changed.current.size > 0);
       if (next) return next();
       if (kind !== "edit") form.reset();
+      if (kind === "new") setResetKey(value => value + 1);
       setMessage("Cambios guardados.");
     } catch (failure) {
       if (written) {
@@ -83,6 +85,7 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
         for (const [form, edit] of changed.current) {
           if (!form.isConnected || form === committed.current) {
             if (edit.kind !== "edit") form.reset();
+            if (edit.kind === "new") setResetKey(value => value + 1);
             changed.current.delete(form);
           }
         }
@@ -104,6 +107,7 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
   const editor: RecordEditor = (kind, save) => ({
     onChange({ currentTarget: form }) {
       const altered = Array.from(form.elements).some(field =>
+        field instanceof HTMLSelectElement ? field.value !== (Array.from(field.options).find(item => item.defaultSelected)?.value ?? "") :
         (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value !== field.defaultValue);
       if (altered) changed.current.set(form, { form, kind, save });
       else changed.current.delete(form);
@@ -136,5 +140,5 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
     </button>
   </div> : alert || (dirty ? <p role="status">Cambios sin guardar. Guarde cada edición antes de validar o enviar a revisión.</p>
     : message && <p role="status">{message}</p>);
-  return { editor, feedback, busy: busy || pending, dirty };
+  return { editor, feedback, resetKey, busy: busy || pending, dirty };
 }

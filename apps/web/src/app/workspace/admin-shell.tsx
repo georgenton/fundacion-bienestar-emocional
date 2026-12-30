@@ -6,7 +6,7 @@ import { Icon } from "./journey/shell";
 
 const settings = {
   Principal: [["agenda", "Citas"], ["people", "Pacientes"]],
-  Clínica: [["catalog", "Servicios"], ["hours", "Horario laboral"], ["closures", "Días no laborables"], ["rooms", "Consultorios"], ["profile", "Centro"], ["representative", "Representante"]],
+  Clínica: [["templates", "Plantillas de notas"], ["catalog", "Servicios"], ["hours", "Horario laboral"], ["closures", "Días no laborables"], ["rooms", "Consultorios"], ["profile", "Centro"], ["representative", "Representante"]],
   Administración: [["directory", "Profesionales"]],
   Finanzas: [["economy", "Cobros"]],
   Configuración: [],
@@ -14,7 +14,7 @@ const settings = {
 
 const planned = {
   Principal: [["Dashboard", "B5"]],
-  Clínica: [["Sesiones clínicas", "B4"], ["Formularios", "B4"],
+  Clínica: [["Sesiones clínicas", "B4"],
     ["Imagen de documentos", "B4"]],
   Administración: [["Consentimiento informado", "B4"], ["Consentimientos", "B4"], ["Derechos del paciente", "B4"]],
   Finanzas: [["Métodos de pago reales", "B3"], ["Configuración de anticipos", "B3"], ["Modo de cobros", "B3"], ["Mi suscripción", "B5"]],

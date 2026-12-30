@@ -66,7 +66,7 @@ beforeAll(async () => {
   storage = join(dir, "objects");
   process.env.FBE_PRIVATE_ATTACHMENTS_DIR = storage;
   app = await createApp();
-  ({ actors: fixtures } = JSON.parse(await readFile(resolve(process.cwd(), "../../.local/demo-credentials.json"), "utf8")));
+  ({ actors: fixtures } = JSON.parse(await readFile(process.env.FBE_BLOCK3_FIXTURE ?? resolve(process.cwd(), "../../.local/demo-credentials.json"), "utf8")));
   for (const name of ["clinicalCoordinator", "reception", "professional", "professionalB", "clinicalPatient", "intern", "clinicalSupervisor", "supervisorB", "clinicalSupport"]) {
     who[name] = await signIn(fixtures[name]!);
   }
@@ -160,6 +160,81 @@ describe("Consentimientos y expediente en PostgreSQL", () => {
       addenda: [expect.objectContaining({ id: adenda.id, authorId: fixtures.professional!.accountId })] });
     status(await get(casePath(), "clinicalPatient"), 404);
   });
+  it("publica una edición a la vez, verifica el permiso al repetir y conserva la historia de cada versión", async () => {
+    const actor = "clinicalCoordinator";
+    const centerId = (await prisma.careCase.findUniqueOrThrow({ where: { id: caseId } })).centerId;
+    const fields = [
+      { label: "Descripción ficticia", kind: "long", required: true },
+      { label: "Seguimiento de ensayo", kind: "select", options: ["Uno", "Dos"], required: false },
+    ];
+    const id = randomUUID();
+    const create = { operation: "SAVE", name: "Ficha sintética inicial", id, centerId, revision: 0, requestId: randomUUID(), fields };
+    const publish = { operation: "PUBLISH", id, centerId, revision: 1, requestId: randomUUID() };
+    const forms = "note-templates";
+    const notes = casePath(`encounters/${encounterId}/notes`);
+    for (const role of ["intern", "clinicalSupport", "professional", "clinicalPatient", "reception"]) {
+      status(await post(forms, role, create), 403);
+    }
+    status(await post(forms, actor, { ...create, centerId: randomUUID() }), 404);
+    status(await post(forms, actor, { ...create, fields: [fields[0], fields[0]] }), 400);
+    const results = await Promise.all([post(forms, actor, create), post(forms, actor, create)]);
+    expect(results.map(r => status(r, 201).revision)).toEqual([1, 1]);
+    status(await post(forms, actor, { ...create, name: "Otra definición sintética" }), 409);
+    status(await post(notes, "professional", { templateId: id, answers: ["Prueba", "Uno"] }), 404);
+    const rival = { ...publish, requestId: randomUUID() };
+    const ops = await Promise.all([post(forms, actor, publish), post(forms, actor, publish),
+      post(forms, actor, rival)]);
+    expect(ops[0]!.status).toBe(ops[1]!.status);
+    expect(ops.map(r => r.status).sort()).toEqual(ops[0]!.status === 201 ? [201, 201, 409] : [201, 409, 409]);
+    const winner = ops[0]!.status === 201 ? publish : rival;
+    status(await post(forms, actor, winner), 201);
+    const where = { centerId, accountId: fixtures.clinicalCoordinator!.accountId };
+    const grant = await prisma.accountRole.findFirstOrThrow({ where: { ...where, role: { code: "CLINICAL_COORDINATOR" } } });
+    const role = { ...where, roleId: grant.roleId };
+    await prisma.accountRole.updateMany({ where: role, data: { endsAt: new Date() } });
+    try {
+      status(await post(forms, actor, winner), 403);
+      status(await post(forms, actor, { ...create, id: randomUUID() }), 403);
+      status(await get(forms, actor), 403);
+    } finally {
+      await prisma.accountRole.updateMany({ where: role, data: { endsAt: grant.endsAt } });
+    }
+    status(await post(forms, actor, { ...create, revision: 2 }), 409);
+    const legacy = await prisma.clinicalNote.findUniqueOrThrow({ where: { id: noteId }, include: { addenda: true } });
+    expect(legacy.templateId).toBeNull();
+    status(await post(notes, "professional", { templateId: id, answers: ["Uno", "Fuera"] }), 400);
+    const draftId = randomUUID();
+    const payload = { templateId: id, answers: ["", "Uno"], draftId };
+    const note = status(await post(notes, "professional", payload), 201);
+    const endpoint = casePath(`notes/${note.id}`);
+    expect(note.templateVersion).toBe(create.name + " · v1");
+    for (const operation of ["SUBMIT", "VALIDATE"]) {
+      status(await post(endpoint, "professional", { operation, version: 1 }), 400);
+    }
+    const next = { ...create, id: randomUUID(), requestId: randomUUID(), sourceId: id, name: "Ficha sintética revisada",
+      fields: [{ label: "Sección alternativa", kind: "short", required: false }] };
+    status(await post(forms, actor, next), 201);
+    status(await post(forms, actor, { ...next, id: randomUUID(), requestId: randomUUID() }), 409);
+    status(await post(forms, actor, { ...publish, id: next.id, requestId: randomUUID() }), 201);
+    status(await post(notes, "professional", { templateId: id, answers: ["Prueba", "Uno"] }), 404);
+    expect(status(await post(notes, "professional", payload), 201).id).toBe(draftId);
+    status(await post(endpoint, "professional", { operation: "EDIT", version: 1, answers: ["Prueba", "Dos"] }), 201);
+    const locked = status(await post(endpoint, "professional", { operation: "VALIDATE", version: 2 }), 201);
+    expect(locked.templateId).toBe(id);
+    status(await post(endpoint, "professional", { operation: "EDIT", version: 3, answers: ["Cambio", "Dos"] }), 409);
+    const fresh = status(await post(notes, "professional", { templateId: next.id, answers: ["Ficticio"] }), 201);
+    expect(fresh.templateVersion).toBe(next.name + " · v2");
+    status(await post(forms, actor, { ...publish, id: next.id, operation: "RETIRE", revision: 2, requestId: randomUUID() }), 201);
+    status(await post(notes, "professional", { templateId: next.id, answers: ["Otro"] }), 404);
+    status(await post(casePath(`notes/${fresh.id}`), "professional", { operation: "VALIDATE", version: 1 }), 201);
+    const read = status(await get(casePath(), "professional"), 200).encounters[0].notes;
+    expect(read.find((item: { id: string }) => item.id === draftId)).toMatchObject({
+      narrative: "Descripción ficticia: Prueba\n\nSeguimiento de ensayo: Dos", answers: ["Prueba", "Dos"],
+      template: { name: create.name, version: 1 }, status: "VALIDATED",
+    });
+    expect(await prisma.clinicalNote.findUnique({ where: { id: noteId }, include: { addenda: true } })).toEqual(legacy);
+    await expect(prisma.noteTemplate.update({ where: { id }, data: { name: "Cambio directo", revision: { increment: 1 } } })).rejects.toThrow();
+  });
 });
 
 describe("Prácticas y documentos privados", () => {
@@ -187,23 +262,35 @@ describe("Prácticas y documentos privados", () => {
       .find((row: { purpose: string }) => row.purpose === "INTERN_PARTICIPATION");
     status(await post(casePath("consents"), "clinicalPatient", { templateId: template.id, confirmed: true, medium: "PATIENT_PORTAL" }), 201);
 
+    const centerId = (await prisma.careCase.findUniqueOrThrow({ where: { id: caseId } })).centerId;
+    const formId = randomUUID();
+    const create = { centerId, id: formId, requestId: randomUUID(), name: "Aporte de práctica ficticia",
+      fields: [{ kind: "long", label: "Resumen", required: true }, { kind: "short", label: "Paso", required: false }],
+      operation: "SAVE", revision: 0 };
+    status(await post("note-templates", "clinicalCoordinator", create), 201);
+    status(await post("note-templates", "clinicalCoordinator", {
+      ...create, operation: "PUBLISH", requestId: randomUUID(), revision: 1,
+    }), 201);
     const note = status(await post(casePath(`encounters/${encounterId}/notes`), "intern", {
-      narrative: "Aporte originalmente escrito por el pasante ficticio.", authorFunction: "SUPERVISOR",
+      templateId: formId, answers: ["", "Primer paso ficticio"], authorFunction: "SUPERVISOR",
     }), 201);
     expect(note.authorFunction).toBe("INTERN");
     const notePath = casePath(`notes/${note.id}`);
     status(await post(notePath, "intern", { operation: "VALIDATE", version: 1 }), 404);
-    status(await post(notePath, "intern", { operation: "SUBMIT", version: 1 }), 201);
-    status(await post(notePath, "clinicalSupervisor", { operation: "RETURN", version: 2, remarks: "Aclare el aporte ficticio." }), 201);
-    status(await post(notePath, "intern", { operation: "EDIT", version: 3, narrative: "Aporte corregido ficticio." }), 201);
-    status(await post(notePath, "intern", { operation: "SUBMIT", version: 4 }), 201);
+    status(await post(notePath, "intern", { operation: "SUBMIT", version: 1 }), 400);
+    status(await post(notePath, "intern", { operation: "EDIT", version: 1, answers: ["Aporte ficticio", "Uno"] }), 201);
+    status(await post(notePath, "intern", { operation: "SUBMIT", version: 2 }), 201);
+    status(await post(notePath, "intern", { operation: "EDIT", version: 3, answers: ["Edición bloqueada", "Dos"] }), 409);
+    status(await post(notePath, "clinicalSupervisor", { operation: "RETURN", version: 3, remarks: "Aclare el aporte ficticio." }), 201);
+    status(await post(notePath, "intern", { operation: "EDIT", version: 4, answers: ["Aporte corregido ficticio.", "Dos"] }), 201);
+    status(await post(notePath, "intern", { operation: "SUBMIT", version: 5 }), 201);
     const workload = status(await post(`practices/${practiceId}/hours`, "intern", { day, kind: "TRAINING", minutes: 95 }), 201);
     status(await post(`practices/${practiceId}/hours/${workload.id}`, "intern", { status: "APPROVED" }), 404);
     status(await post(`practices/${practiceId}`, "clinicalCoordinator", { ...change,
       supervisorId: fixtures.supervisorB!.accountId, version: 2, reason: "Cambio de supervisor de prueba",
     }), 201);
     status(await post(notePath, "clinicalSupervisor", { operation: "VALIDATE", version: 5 }), 404);
-    const approved = status(await post(notePath, "supervisorB", { operation: "VALIDATE", version: 5 }), 201);
+    const approved = status(await post(notePath, "supervisorB", { operation: "VALIDATE", version: 6 }), 201);
     expect(approved).toMatchObject({ authorId: fixtures.intern!.accountId, validatorId: fixtures.supervisorB!.accountId });
     status(await post(`practices/${practiceId}/hours/${workload.id}`, "supervisorB", { status: "APPROVED" }), 201);
     expect(status(await get(`practices/${practiceId}/export`, "supervisorB"), 200)).toEqual([{ day, kind: "TRAINING", minutes: 95 }]);
@@ -255,7 +342,8 @@ describe("Prácticas y documentos privados", () => {
     expect(completed.status).toBe("COMPLETED");
     const treated = status(await get(casePath(), "professional"), 200).encounters
       .find((item: { id: string }) => item.id === encounterId);
-    expect(treated.documentation).toEqual({ total: 4, validated: 2, pending: 2 });
+    // One legacy note, two versioned notes and three supervised contributions.
+    expect(treated.documentation).toEqual({ total: 6, validated: 4, pending: 2 });
     expect(treated.pendingNotes).toEqual(pendingNotes);
     expect(treated.notes.some((item: { id: string }) => item.id === draft.id || item.id === returned.id)).toBe(false);
     expect(JSON.stringify(treated)).not.toContain(draftText);

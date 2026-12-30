@@ -21,6 +21,7 @@ import { AppointmentsService } from "./agenda/appointments.service.js";
 
 import { ClinicalController } from "./clinical/clinical.controller.js";
 import { ClinicalCoordinationService } from "./clinical/clinical-coordination.service.js";
+import { NoteTemplatesService } from "./clinical/note-templates.service.js";
 import { ClinicalRecordsService } from "./clinical/clinical-records.service.js";
 import { CopilotController } from "./clinical/copilot.controller.js";
 import { CopilotService } from "./clinical/copilot.service.js";
@@ -37,6 +38,6 @@ import { PortalService } from "./portal/portal.service.js";
   controllers: [HealthController, MeController, CasesController, AccountsController, InvitationsController, CenterSetupController,
     PeopleCasesController, CatalogController, PublicCatalogController, AppointmentsController, ClinicalController, CopilotController, EconomyController, PortalController],
   providers: [SessionGuard, AccessPolicyService, AccountsService, InvitationsService, PeopleCasesService, CatalogService, AppointmentsService,
-    ClinicalCoordinationService, ClinicalRecordsService, CopilotService, ConsentsService, DocumentsService, PracticesService, EconomyService, PortalService],
+    ClinicalCoordinationService, ClinicalRecordsService, NoteTemplatesService, CopilotService, ConsentsService, DocumentsService, PracticesService, EconomyService, PortalService],
 })
 export class AppModule {}

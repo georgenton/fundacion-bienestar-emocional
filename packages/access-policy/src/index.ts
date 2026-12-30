@@ -34,6 +34,7 @@ export const capabilities = {
   patientInvite: "patient:invite",
   agendaManage: "agenda:manage",
   agendaConfigure: "agenda:configure",
+  trialNotePublish: "trial:note-template:publish",
   clinicalCoordinate: "case:clinical:coordinate",
   financeRegister: "finance:register",
   financeVerify: "finance:verify",

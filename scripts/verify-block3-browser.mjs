@@ -46,9 +46,9 @@ async function call(page, route, data, status = data ? 201 : 200) {
   return status === 200 || status === 201 ? response.json() : null;
 }
 
-async function submit(page, name, endpoint) {
+async function submit(page, name, endpoint, scope = page) {
   const result = page.waitForResponse(response => response.url() === `${api}/api/${endpoint}` && response.request().method() === "POST");
-  await button(page, name).click();
+  await button(scope, name).click();
   const response = await result;
   assert.equal(response.status(), 201, phase);
   return response.json();
@@ -303,6 +303,105 @@ try {
   await intern.getByRole("alert").filter({ hasText: /Acceso interrumpido/ }).waitFor();
   assert.equal(await intern.locator(".clinical-content, .clinical-text, textarea").count(), 0);
   await call(professional, path);
+  // A template grant does not grant access to patient notes.
+  phase = "plantillas sintéticas del centro";
+  const endpoint = "clinical/note-templates";
+  const formsUrl = `${api}/api/${endpoint}`;
+  await call(professional, endpoint, undefined, 403);
+  await call(intern, endpoint, undefined, 403);
+  await button(coordinator, "Plantillas de notas").click();
+  await button(coordinator, "Nueva plantilla").click();
+  const trialName = "Seguimiento sintético " + mark;
+  await label(coordinator, "Nombre de la plantilla").fill(trialName);
+  await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo ficticio");
+  await coordinator.getByLabel("Obligatorio al enviar").first().check();
+  await button(coordinator, "Añadir apartado").click();
+  await coordinator.getByLabel("Etiqueta del apartado").last().fill("Revisión de ensayo");
+  await coordinator.getByLabel("Tipo de respuesta").last().selectOption("select");
+  await label(coordinator, "Opciones, una por línea").fill("Inicial\nPosterior");
+  await button(coordinator, "Vista previa").click();
+  await coordinator.getByRole("dialog").locator("p").filter({ hasText: trialName + " · v1" }).waitFor();
+  await button(coordinator, "Cerrar vista previa").click();
+  await button(coordinator, "Casos").click();
+  await button(coordinator, "Seguir editando").click();
+  assert.equal(await label(coordinator, "Nombre de la plantilla").inputValue(), trialName);
+  await coordinator.getByLabel("Etiqueta del apartado").first().focus();
+  await coordinator.keyboard.press("Tab");
+  assert(await coordinator.getByLabel("Tipo de respuesta").first().evaluate(node => node === document.activeElement));
+  await clinicalView(coordinator, "constructor", ".form-builder", true);
+
+  let release;
+  let firstSent;
+  const sending = new Promise(resolve => { firstSent = resolve; });
+  const responseGate = new Promise(resolve => { release = resolve; });
+  let writes = 0;
+  let refreshes = 0;
+  await coordinator.route(formsUrl, async route => {
+    if (route.request().method() === "POST") {
+      writes++;
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      if (writes === 1) {
+        firstSent();
+        await responseGate;
+        return route.abort("failed");
+      }
+      return route.fulfill({ response });
+    }
+    refreshes++;
+    if (refreshes === 1) return route.fulfill({ status: 503 });
+    if (refreshes === 2) return route.fulfill({ json: [] });
+    return route.continue();
+  });
+  await button(coordinator, "Guardar plantilla").click();
+  await sending;
+  try {
+    await button(coordinator, "Casos").click();
+    assert.equal(await label(coordinator, "Nombre de la plantilla").inputValue(), trialName);
+    assert(await button(coordinator, "Guardar plantilla").isDisabled());
+  } finally {
+    release();
+  }
+  await button(coordinator, "Recuperar operación").click();
+  await button(coordinator, "Reintentar lectura").click();
+  await button(coordinator, "Reintentar lectura").click();
+  await button(coordinator, "Publicar versión").waitFor();
+  assert.equal(writes, 2);
+  assert.equal((await call(coordinator, endpoint)).filter(row => row.name === trialName).length, 1);
+  await coordinator.unroute(formsUrl);
+  await button(coordinator, "Publicar versión").click();
+  await submit(coordinator, "Confirmar publicación", endpoint);
+  await coordinator.getByText("Versión publicada para nuevas notas.", { exact: true }).waitFor();
+  await button(professional, "Documentos").click();
+  await button(professional, "Atenciones y notas").click();
+  await label(professional, "Formato de la nota").selectOption({ label: trialName + " · v1" });
+  await label(professional, "Revisión de ensayo").selectOption("Inicial");
+  const structured = await submit(professional, "Registrar borrador posterior", `${path}/encounters/${encounter.id}/notes`);
+  const structuredCard = professional.locator(".clinical-note").filter({ hasText: trialName });
+  await structuredCard.getByText(/Faltan apartados obligatorios/).waitFor();
+  assert(await button(structuredCard, "Validar nota").isDisabled());
+  await call(professional, `${path}/notes/${structured.id}`, { operation: "VALIDATE", version: 1 }, 400);
+  await label(professional, "Acuerdo ficticio").fill("Seguimiento de ensayo.");
+  await submit(professional, "Guardar borrador", `${path}/notes/${structured.id}`, structuredCard);
+  await structuredCard.getByText("Revisión 2", { exact: true }).waitFor();
+  await submit(professional, "Validar nota", `${path}/notes/${structured.id}`, structuredCard);
+  await structuredCard.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
+  const beforeChange = await call(professional, path);
+  await button(coordinator, "Nueva versión").click();
+  await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo revisado");
+  await submit(coordinator, "Guardar plantilla", endpoint);
+  await button(coordinator, "Publicar versión").click();
+  await submit(coordinator, "Confirmar publicación", endpoint);
+  await coordinator.getByText("Retirada", { exact: true }).waitFor();
+  const afterChange = await call(professional, path);
+  assert.deepEqual(afterChange.encounters, beforeChange.encounters);
+  assert.equal(afterChange.templates.find(row => row.name === trialName).version, 2);
+  await button(professional, "Documentos").click();
+  await button(professional, "Atenciones y notas").click();
+  await label(professional, "Formato de la nota").selectOption({ label: trialName + " · v2" });
+  await label(professional, "Acuerdo revisado").fill("Texto ficticio posterior.");
+  await structuredCard.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
+  await clinicalView(professional, "historia-versionada", ".clinical-content");
   console.log("Chromium escritorio y viewport móvil: consentimiento anterior retirable, expediente, supervisión, descarga privada y cierre con documentación pendiente verificados.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);

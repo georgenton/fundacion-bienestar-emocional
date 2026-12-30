@@ -44,13 +44,14 @@ export function useResource<T>(request: Requester, path: string, revision = 0) {
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (verify?: (result: T) => void) => {
     active.current?.abort();
     const signal = new AbortController();
     active.current = signal;
     try {
       const result = await request<T>(path, undefined, signal.signal);
       signal.signal.throwIfAborted();
+      verify?.(result);
       setValue(result);
       setError("");
     } catch (failure) {

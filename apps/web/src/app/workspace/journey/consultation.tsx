@@ -4,6 +4,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, t
 import { ApiError, clockLabel, dateLabel, explain, modalities, timezone } from "../../../lib/operations";
 import type { Requester } from "../common";
 import { centerMark } from "../appearance";
+import { AnswerFields, complete, differs, type FormNote, type NoteTemplate } from "../clinical/template-fields";
 import { Loading, onForm, useCaseAccess, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
@@ -13,7 +14,7 @@ import { CopilotPanel } from "./copilot";
 export type Navigate = (next: () => void) => void;
 
 type NoteState = "DRAFT" | "RETURNED" | "IN_REVIEW" | "VALIDATED";
-type Note = {
+type Note = FormNote & {
   id: string; authorId: string; status: NoteState; narrative: string; version: number; recordedAt: string;
 };
 type Addendum = { id: string; reason: string; narrative: string; createdAt: string };
@@ -22,7 +23,7 @@ type Encounter = {
   id: string; appointmentId: string; professionalId: string; occurredAt: string; status: "OPEN" | "COMPLETED";
   notes: RecordNote[]; documentation: { pending: number };
 };
-type ClinicalRecord = { encounters: Encounter[]; actorId: string; function: ClinicalFunction };
+type ClinicalRecord = { templates?: NoteTemplate[]; encounters: Encounter[]; actorId: string; function: ClinicalFunction };
 type ConsentHistory = { history: { template: { purpose: string }; withdrawnAt: string | null }[] };
 
 const consultationDay = new Intl.DateTimeFormat("es-EC", { dateStyle: "medium", timeZone: timezone });
@@ -122,12 +123,15 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const draftId = useRef<string | null>(null);
   const canTreat = record.function === "TREATING_PROFESSIONAL";
   const editable = canTreat && (!saved || saved.status === "DRAFT" || saved.status === "RETURNED");
-  const dirty = narrative !== (saved?.narrative ?? "");
+  const [selectedForm, setSelectedForm] = useState<NoteTemplate | undefined>(initial?.template ?? undefined);
+  const [answers, setAnswers] = useState<string[]>(initial?.answers ?? []);
+  const dirty = selectedForm ? !saved || differs(saved, { templateId: selectedForm.id, answers }) :
+    narrative !== (saved?.narrative ?? "");
   const unfinishedAddendum = Boolean(addendum.reason || addendum.narrative);
   const pendingCheck = !!readPending || uncertainAddendum;
   const locked = busy || pendingCheck;
   const altered = dirty || unfinishedAddendum || !!scratch || pendingCheck;
-  const ready = editable && narrative.trim().length > 0;
+  const ready = editable && (selectedForm ? answers.some(value => !!value.trim()) : narrative.trim().length > 0);
   const recordNote = encounter?.notes.find(item => item.id === saved?.id);
   const pending = encounter?.documentation.pending ?? (saved && saved.status !== "VALIDATED" ? 1 : 0);
 
@@ -216,20 +220,22 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     if (pendingCheck || !ready) return false;
     return perform(async () => {
       const submittedVersion = latestDraft.current.version;
-      const text = narrative.trim();
+      const content = selectedForm ? { templateId: selectedForm.id, answers: answers.map(value => value.trim()) }
+        : { narrative: narrative.trim() };
       let note = saved;
       if (!note) {
         const selected = encounter ?? await request<Encounter>(`${path}/encounters`, { appointmentId: appointment.id });
         draftId.current ??= crypto.randomUUID();
-        note = await request<Note>(`${path}/encounters/${selected.id}/notes`, { narrative: text, draftId: draftId.current });
+        note = await request<Note>(`${path}/encounters/${selected.id}/notes`, { ...content, draftId: draftId.current });
         // A retry may recover a note edited elsewhere after a lost creation response.
         // Do not use that unseen revision as permission to overwrite its contents.
-        if (note.narrative !== text && (note.version !== 1 || note.status !== "DRAFT")) throw new ApiError("RECORD_VERSION_CHANGED", 409);
+        if (differs(note, content) && (note.version !== 1 || note.status !== "DRAFT")) throw new ApiError("RECORD_VERSION_CHANGED", 409);
       }
-      if (note.narrative !== text) {
-        note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, narrative: text });
+      if (differs(note, content)) {
+        note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, ...content });
       }
       setSaved(note);
+      if (note.answers) setAnswers(note.answers);
       if (note.status !== "DRAFT" && note.status !== "RETURNED") throw new ApiError("NOTE_STATE_INVALID", 409);
       if (submittedVersion !== latestDraft.current.version) throw new ApiError("LOCAL_DRAFT_CHANGED", 409);
       updateNarrative(note.narrative);
@@ -238,7 +244,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   }
 
   async function validate() {
-    if (!saved || dirty || pendingCheck || saved.status === "IN_REVIEW") return;
+    if (!saved || !complete(saved) || dirty || pendingCheck || saved.status === "IN_REVIEW") return;
     await perform(async () => {
       const note = await request<Note>(`${path}/notes/${saved.id}`, { operation: "VALIDATE", version: saved.version });
       setSaved(note);
@@ -285,7 +291,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   return <section className="journey-consultation">
     <header className="journey-attention-header">
       <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small>
-        {copilotTrial && canTreat && <button type="button" className="journey-button" ref={copilotButton}
+        {copilotTrial && canTreat && !selectedForm && <button type="button" className="journey-button" ref={copilotButton}
           aria-expanded={copilotOpen} aria-controls={copilotOpen ? "journey-copilot" : undefined}
           onClick={() => copilotOpen ? closeCopilot(false) : setCopilotOpen(true)}>Copiloto</button>}
       </div>
@@ -345,7 +351,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         className="journey-card journey-editor" hidden={section !== "note"}>
         <div className="journey-editor-title">
           <h2>Nota de la sesión</h2>
-          {editable && <span className="journey-muted">{narrative.trim().split(/\s+/).filter(Boolean).length} palabras</span>}
+          {editable && !selectedForm && <span className="journey-muted">{narrative.trim().split(/\s+/).filter(Boolean).length} palabras</span>}
         </div>
         <div className="journey-note-meta">
           <strong>{appointment.caseCode}</strong>
@@ -353,10 +359,32 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
             : "El texto se conserva en esta vista hasta que lo guarde."}</span>
         </div>
         {saved?.status === "VALIDATED" && <p className="journey-muted">La nota está cerrada. Las correcciones se añaden como adendas.</p>}
-        {editable && <label htmlFor="session-note">Contenido de la nota
+        {editable && !saved && !!record.templates?.length && <label>Formato de la nota
+          <select value={selectedForm?.id ?? ""} disabled={locked || !!draftId.current || copilotOpen}
+            onChange={event => {
+              if ((narrative || answers.some(Boolean)) && !window.confirm("¿Descartar el texto local y usar otro formato?")) return;
+              const form = record.templates?.find(item => item.id === event.target.value);
+              setSelectedForm(form);
+              setAnswers(form?.fields.map(() => "") ?? []);
+              updateNarrative("");
+              setInsertion(undefined);
+            }}>
+            <option value="">Narrativa libre</option>
+            {record.templates.map(item => <option value={item.id} key={item.id}>{item.name} · v{item.version}</option>)}
+          </select>
+        </label>}
+        {editable && selectedForm && <AnswerFields template={selectedForm} disabled={locked} values={answers}
+          change={values => {
+            latestDraft.current.version++;
+            setAnswers(values);
+            setFeedback("");
+          }} />}
+        {editable && saved && !dirty && !complete(saved) && <p role="alert">Complete los apartados obligatorios y guarde antes de validar.</p>}
+        {editable && !selectedForm && <label htmlFor="session-note">Contenido de la nota
           <textarea id="session-note" ref={noteEditor} className="journey-note" maxLength={noteLimit} rows={11} disabled={locked}
             value={narrative} onChange={event => updateNarrative(event.target.value)}
             placeholder="Lo referido, la intervención, los acuerdos y la próxima cita…" /></label>}
+        {!editable && saved && selectedForm && <p>{selectedForm.name} · v{selectedForm.version}</p>}
         {!editable && saved && <p className="journey-narrative journey-previous">{saved.narrative}</p>}
         {!editable && !saved && <p className="journey-muted">Esta asignación permite consultar la preparación. La escritura requiere la asignación de profesional tratante.</p>}
         {recordNote?.addenda.map(item => <article className="journey-previous" key={item.id}>
@@ -377,7 +405,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           {editable && <button type="button" className="journey-button primary" disabled={!dirty || !ready || locked}
             onClick={() => void saveDraft()}>Guardar borrador</button>}
           {canTreat && saved && saved.status !== "VALIDATED" && saved.status !== "IN_REVIEW" && <button type="button" className="journey-button"
-            disabled={dirty || locked} onClick={() => void validate()}>Validar nota</button>}
+            disabled={dirty || locked || !complete(saved)} onClick={() => void validate()}>Validar nota</button>}
           {canTreat && encounter?.status === "OPEN" && <button type="button" className="journey-button"
             disabled={dirty || locked || unfinishedAddendum} onClick={() => setConfirmClose(true)}>Concluir atención</button>}
           {!copilotOpen && editable && insertion && !insertion.conflict && <button className="journey-button" type="button"
