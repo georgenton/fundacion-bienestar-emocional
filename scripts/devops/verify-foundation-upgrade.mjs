@@ -618,6 +618,13 @@ try {
     VALUES ('retirado', 'Centro de prueba retirado', 'PRIVATE_PRACTICE', 'DISABLED', false)`);
   checkRuntime(runtimeEnv.DATABASE_URL, "deny");
   checkRuntime(workerUrl.toString(), "allow");
+  sql(upgradeDatabase, 'ALTER TABLE "NoteTemplate" DISABLE ROW LEVEL SECURITY');
+  try {
+    checkRuntime(workerUrl.toString(), "deny");
+  } finally {
+    sql(upgradeDatabase, 'ALTER TABLE "NoteTemplate" ENABLE ROW LEVEL SECURITY');
+  }
+  checkRuntime(workerUrl.toString(), "allow");
   sql(upgradeDatabase, 'DROP POLICY center_scope ON "ClinicalNote"');
   checkRuntime(workerUrl.toString(), "deny");
 
