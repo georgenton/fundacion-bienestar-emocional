@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { clinicalView } from "./verify-clinical-view.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import { chromium, devices } from "playwright";
 const web = process.env.WEB_ORIGIN ?? "http://localhost:3000";
 const api = process.env.BETTER_AUTH_URL ?? "http://localhost:3001";
 assert([web, api].every(value => /^http:\/\/localhost:\d+$/.test(value)) && process.env.SYNTHETIC_DATA_ONLY === "true");
-const fixture = JSON.parse(await readFile(".local/demo-credentials.json", "utf8"));
+const fixture = JSON.parse(await readFile(process.env.FBE_BLOCK3_FIXTURE ?? ".local/demo-credentials.json", "utf8"));
 assert(fixture.synthetic);
 const { actors } = fixture;
 const browser = await chromium.launch();
@@ -141,9 +142,11 @@ try {
   const consentCard = patient.locator("article").filter({
     has: patient.getByRole("heading", { name: new RegExp(`Atención individual · Versión ${revisedTemplate.version}`) }),
   });
+  await clinicalView(patient, "consentimiento", ".clinical-consents");
   const withdrawing = patient.waitForResponse(response =>
     response.url() === `${api}/api/${path}/consents/${careConsentId}/withdraw` && response.request().method() === "POST");
   await consentCard.getByRole("button", { name: "Retirar aceptación", exact: true }).click();
+  await button(patient, "Confirmar retirada").click();
   const withdrawal = await withdrawing;
   assert.equal(withdrawal.status(), 201, phase);
   assert.equal((await withdrawal.json()).id, careConsentId);
@@ -162,25 +165,78 @@ try {
   await label(professional, "Cita confirmada").selectOption(hold.id);
   const encounter = await submit(professional, "Abrir atención", `${path}/encounters`);
   await label(professional, "Nota sintética").fill("Narrativa ficticia en navegador.");
+  const recordUrl = `${api}/api/${path}`;
+  await professional.route(recordUrl, route => route.fulfill({ status: 503 }), { times: 1 });
   const note = await submit(professional, "Crear borrador", `${path}/encounters/${encounter.id}/notes`);
+  await button(professional, "Reintentar lectura del expediente").waitFor();
+  await label(professional, "Caso del expediente").selectOption("");
+  await button(professional, "Seguir escribiendo").click();
+  assert.equal(await label(professional, "Caso del expediente").inputValue(), care.id);
+  assert.equal(await label(professional, "Nota sintética").inputValue(), note.narrative);
+  await button(professional, "Reintentar lectura del expediente").click();
+  await professional.getByText("Guardado comprobado. Puede continuar.").waitFor();
+  assert.equal((await call(professional, path)).encounters[0].notes.length, 1);
+  await clinicalView(professional, "historia", ".clinical-content", true);
+  await label(professional, "Caso del expediente").focus();
+  await professional.keyboard.press("Tab");
+  assert(await button(professional, "Atenciones y notas").evaluate(node => document.activeElement === node));
   await submit(professional, "Validar nota", `${path}/notes/${note.id}`);
   await expand(professional, "Añadir adenda");
   await label(professional, "Motivo de la adenda").fill("Corrección de prueba");
-  await label(professional, "Texto añadido").fill("Adenda íntegramente ficticia.");
-  await submit(professional, "Guardar adenda", `${path}/notes/${note.id}/addenda`);
+  const addendumText = "Adenda íntegramente ficticia.";
+  await label(professional, "Texto añadido").fill(addendumText);
+  const addendumUrl = `${api}/api/${path}/notes/${note.id}/addenda`;
+  let addendumWrites = 0;
+  await professional.route(addendumUrl, async route => {
+    addendumWrites++;
+    await route.fetch();
+    await route.abort("failed");
+  });
+  await button(professional, "Consentimientos").click();
+  await button(professional, "Guardar adenda y salir").click();
+  await professional.getByRole("dialog").getByRole("alert").waitFor();
+  await button(professional, "Seguir escribiendo").click();
+  assert.equal(await label(professional, "Texto añadido").inputValue(), addendumText);
+  assert(await button(professional, "Guardar adenda").isDisabled());
+  await button(professional, "Consultar adendas").click();
+  await professional.getByText(addendumText, { exact: true }).waitFor();
+  assert.equal(addendumWrites, 1);
+  await button(professional, "Consentimientos").click();
+  await button(professional, "Descartar cambios").click();
+  await button(professional, "Atenciones y notas").click();
+  await professional.getByText(addendumText, { exact: true }).waitFor();
 
   phase = "aporte y horas supervisadas";
   await openCase(intern, care.id);
   await label(intern, "Nota sintética").fill("Aporte ficticio de pasante.");
   const contribution = await submit(intern, "Crear borrador", `${path}/encounters/${encounter.id}/notes`);
   assert.equal(await button(intern, "Validar nota").count(), 0);
-  await submit(intern, "Enviar a revisión", `${path}/notes/${contribution.id}`);
+  const submitted = await submit(intern, "Enviar a revisión", `${path}/notes/${contribution.id}`);
+  await call(intern, `${path}/notes/${contribution.id}`, {
+    operation: "EDIT", version: submitted.version, narrative: "Cambio ficticio fuera de estado.",
+  }, 409);
+  await intern.getByText(/Enviada a revisión/).waitFor();
+  assert.equal(await label(intern, "Contenido del borrador").count(), 0);
+  assert.equal(await button(intern, "Enviar a revisión").count(), 0);
   await button(intern, "Prácticas y horas").click();
   await label(intern, "Ficha de práctica").selectOption(practice.id);
   await label(intern, "Fecha de actividad").fill(local(now()).slice(0, 10));
   await label(intern, "Minutos").fill("90");
   const activity = await submit(intern, "Enviar actividad a revisión", `${practicePath}/hours`);
   await openCase(supervisor, care.id);
+  await supervisor.getByRole("button", { name: /Pendientes de revisión · 1/ }).click();
+  await clinicalView(supervisor, "supervision", ".clinical-note");
+  await label(supervisor, "Observaciones para la devolución").fill("Completar la observación de prueba.");
+  await submit(supervisor, "Devolver nota", `${path}/notes/${contribution.id}`);
+  await supervisor.getByText("No hay notas para revisar en este caso.").waitFor();
+  await openCase(intern, care.id);
+  await label(intern, "Contenido del borrador").fill("Aporte ficticio revisado por pasante.");
+  await submit(intern, "Guardar borrador", `${path}/notes/${contribution.id}`);
+  await submit(intern, "Enviar a revisión", `${path}/notes/${contribution.id}`);
+  await intern.getByText(/Enviada a revisión/).waitFor();
+  await label(supervisor, "Caso del expediente").selectOption("");
+  await label(supervisor, "Caso del expediente").selectOption(care.id);
+  await supervisor.getByText("Aporte ficticio revisado por pasante.", { exact: true }).waitFor();
   const approved = await submit(supervisor, "Validar nota", `${path}/notes/${contribution.id}`);
   assert.equal(approved.authorId, actors.intern.accountId);
   assert.equal(approved.validatorId, actors.clinicalSupervisor.accountId);
@@ -196,14 +252,22 @@ try {
   await label(professional, "Archivo UTF-8 .txt de hasta 16 KiB").setInputFiles({
     name: "demostracion.txt", mimeType: "text/plain", buffer: content,
   });
+  await button(professional, "Atenciones y notas").click();
+  await button(professional, "Continuar con el archivo").click();
+  assert.equal(await label(professional, "Título").inputValue(), "Resumen ficticio del expediente");
   const file = await submit(professional, "Guardar archivo privado", `${path}/files`);
   const unshared = await patient.request.get(`${api}/api/clinical/files/${file.id}`);
   assert.equal(unshared.status(), 404);
+  await button(professional, "Compartir esta versión").click();
+  await clinicalView(professional, "version", ".clinical-confirm");
+  await button(professional, "Cancelar publicación").click();
+  await call(patient, `clinical/files/${file.id}`, null, 404);
   await button(professional, "Compartir esta versión").click();
   await label(professional, "Revisé esta versión y los datos de terceros.").check();
   await submit(professional, "Confirmar publicación al paciente", `${path}/files/${file.id}/share`);
   await button(patient, "Documentos").click();
   await heading(patient, "Resumen ficticio del expediente · v1").waitFor();
+  await clinicalView(patient, "documentos", ".clinical-files");
   const download = patient.waitForEvent("download");
   await button(patient, "Descargar Resumen ficticio del expediente").click();
   assert.deepEqual(await readFile(await (await download).path()), content);
@@ -224,6 +288,21 @@ try {
   assert.equal(late.status, "DRAFT");
   assert.equal(late.occurredAt, encounter.occurredAt);
   await professional.getByText(/Documentación a su cargo:.*2 pendientes/).waitFor();
+  phase = "retirada de participación con el editor abierto";
+  await label(intern, "Contenido del borrador").fill("Edición sintética sin autorización posterior.");
+  await button(patient, "Consentimientos").click();
+  const participation = patient.locator("article").filter({
+    has: patient.getByRole("heading", { name: /Participación supervisada de pasante/ }),
+  });
+  await participation.getByRole("button", { name: "Retirar aceptación" }).click();
+  await button(patient, "Confirmar retirada").click();
+  await participation.getByRole("checkbox").waitFor();
+  await call(intern, path, null, 404);
+  await call(intern, `${path}/notes/${pending.id}`, { operation: "SUBMIT", version: pending.version }, 404);
+  await intern.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await intern.getByRole("alert").filter({ hasText: /Acceso interrumpido/ }).waitFor();
+  assert.equal(await intern.locator(".clinical-content, .clinical-text, textarea").count(), 0);
+  await call(professional, path);
   console.log("Chromium escritorio y viewport móvil: consentimiento anterior retirable, expediente, supervisión, descarga privada y cierre con documentación pendiente verificados.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);

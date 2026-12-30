@@ -4,7 +4,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, t
 import { ApiError, clockLabel, dateLabel, explain, modalities, timezone } from "../../../lib/operations";
 import type { Requester } from "../common";
 import { centerMark } from "../appearance";
-import { Loading, onForm, useResource } from "../clinical/shared";
+import { Loading, onForm, useCaseAccess, useResource } from "../clinical/shared";
 import type { ClinicalFunction } from "../clinical/records";
 import type { JourneyAppointment } from "./journey";
 import { BackToJourney } from "./shell";
@@ -36,19 +36,24 @@ export function Consultation({ appointment, resumeDraft, request, guard, onBack,
   centerName: string; copilotTrial: boolean;
 }) {
   const path = `clinical/cases/${appointment.caseId}`;
-  const records = useResource<ClinicalRecord>(request, path);
-  const consents = useResource<ConsentHistory>(request, `${path}/consents`);
+  const { scoped, denied } = useCaseAccess(request, path);
+  const records = useResource<ClinicalRecord>(scoped, path);
+  const consents = useResource<ConsentHistory>(scoped, `${path}/consents`);
   const consent = consents.value?.history.find(record => record.template.purpose === "CARE");
   const consentLabel = consents.error ? "Consentimiento no disponible" : !consents.value ? "Comprobando consentimiento…"
     : consent && !consent.withdrawnAt ? "Consentimiento vigente" : "Consentimiento pendiente de revisión";
 
+  if (denied) return <section className="journey-card">
+    <p className="journey-error" role="alert">Acceso interrumpido. Vuelva a la jornada para revisar su asignación.</p>
+    <BackToJourney onClick={onBack} />
+  </section>;
   if (!records.value) return <section className="journey-consultation">
     <header className="journey-attention-header"><BackToJourney onClick={onBack} />
       <h1>{appointment.patientName ?? appointment.caseCode}</h1></header>
     <div className="journey-card"><Loading error={records.error} /></div>
   </section>;
 
-  return <Attention appointment={appointment} request={request} path={path} record={records.value}
+  return <Attention appointment={appointment} request={scoped} path={path} record={records.value}
     refresh={records.reload} resumeDraft={resumeDraft} guard={guard} onBack={onBack} consentLabel={consentLabel}
     consentActive={!!consent && !consent.withdrawnAt} centerName={centerName} copilotTrial={copilotTrial} />;
 }
@@ -105,6 +110,8 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [readPending, setReadPending] = useState("");
+  const [uncertainAddendum, setUncertainAddendum] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [insertion, setInsertion] = useState<Insertion>();
   const copilotButton = useRef<HTMLButtonElement>(null);
@@ -117,7 +124,9 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
   const editable = canTreat && (!saved || saved.status === "DRAFT" || saved.status === "RETURNED");
   const dirty = narrative !== (saved?.narrative ?? "");
   const unfinishedAddendum = Boolean(addendum.reason || addendum.narrative);
-  const altered = dirty || unfinishedAddendum || !!scratch;
+  const pendingCheck = !!readPending || uncertainAddendum;
+  const locked = busy || pendingCheck;
+  const altered = dirty || unfinishedAddendum || !!scratch || pendingCheck;
   const ready = editable && narrative.trim().length > 0;
   const recordNote = encounter?.notes.find(item => item.id === saved?.id);
   const pending = encounter?.documentation.pending ?? (saved && saved.status !== "VALIDATED" ? 1 : 0);
@@ -196,8 +205,15 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     }
   }
 
+  async function verifyRead(message: string) {
+    setReadPending(message);
+    await refresh();
+    setReadPending("");
+    setFeedback(message);
+  }
+
   async function saveDraft() {
-    if (!ready) return false;
+    if (pendingCheck || !ready) return false;
     return perform(async () => {
       const submittedVersion = latestDraft.current.version;
       const text = narrative.trim();
@@ -208,38 +224,43 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         note = await request<Note>(`${path}/encounters/${selected.id}/notes`, { narrative: text, draftId: draftId.current });
         // A retry may recover a note edited elsewhere after a lost creation response.
         // Do not use that unseen revision as permission to overwrite its contents.
-        if (note.version !== 1 && note.narrative !== text) throw new ApiError("RECORD_VERSION_CHANGED", 409);
+        if (note.narrative !== text && (note.version !== 1 || note.status !== "DRAFT")) throw new ApiError("RECORD_VERSION_CHANGED", 409);
       }
       if (note.narrative !== text) {
         note = await request<Note>(`${path}/notes/${note.id}`, { operation: "EDIT", version: note.version, narrative: text });
       }
       setSaved(note);
+      if (note.status !== "DRAFT" && note.status !== "RETURNED") throw new ApiError("NOTE_STATE_INVALID", 409);
       if (submittedVersion !== latestDraft.current.version) throw new ApiError("LOCAL_DRAFT_CHANGED", 409);
       updateNarrative(note.narrative);
-      // A successful mutation is authoritative even if the subsequent read fails.
-      await refresh().catch(() => setFeedback("Borrador guardado. No fue posible actualizar la atención."));
+      await verifyRead("Borrador guardado.");
     });
   }
 
   async function validate() {
-    if (!saved || dirty) return;
+    if (!saved || dirty || pendingCheck || saved.status === "IN_REVIEW") return;
     await perform(async () => {
       const note = await request<Note>(`${path}/notes/${saved.id}`, { operation: "VALIDATE", version: saved.version });
       setSaved(note);
       updateNarrative(note.narrative);
       setInsertion(undefined);
       setCopilotOpen(false);
-      await refresh().catch(() => setFeedback("Nota validada. No fue posible actualizar la atención."));
+      await verifyRead("Se registró la validación.");
     });
   }
 
   async function saveAddendum() {
-    if (!saved) return false;
+    if (!saved || pendingCheck) return false;
     return perform(async () => {
-      await request(`${path}/notes/${saved.id}/addenda`, addendum);
+      try {
+        await request(`${path}/notes/${saved.id}/addenda`, addendum);
+      } catch (failure) {
+        // The API does not issue replay keys for addenda. Never resend an uncertain write.
+        if (!(failure instanceof ApiError) || failure.status >= 500) setUncertainAddendum(true);
+        throw failure;
+      }
       setAddendum({ reason: "", narrative: "" });
-      setFeedback("Adenda guardada.");
-      await refresh().catch(() => setFeedback("Adenda guardada. No fue posible actualizar la atención."));
+      await verifyRead("Adenda guardada.");
     });
   }
 
@@ -260,7 +281,7 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     document.getElementById(`attention-tab-${next}`)?.focus();
   }
 
-  const status = busy ? "Actualizando atención…" : dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
+  const status = busy ? "Actualizando atención…" : readPending ? "Lectura pendiente" : uncertainAddendum ? "Resultado incierto" : dirty ? "Cambios sin guardar" : saved ? noteLabel[saved.status] : "Sin nota";
   return <section className="journey-consultation">
     <header className="journey-attention-header">
       <div className="journey-attention-top"><BackToJourney onClick={() => navigate(onBack)} disabled={busy} /><small>{centerName}</small>
@@ -287,6 +308,15 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           tabIndex={tab === section ? 0 : -1} aria-selected={tab === section} aria-controls={`attention-panel-${tab}`}
           onKeyDown={chooseTab} onClick={() => setSection(tab)}>{tab === "prep" ? "Preparación" : "Nota de la sesión"}</button>)}
       </div>
+      {readPending && !exit && <div className="journey-previous" role="status">
+        <p>{readPending} Sigue pendiente la lectura del expediente.</p>
+        <button type="button" className="journey-button" disabled={busy}
+          onClick={() => void perform(() => verifyRead(readPending))}>Reintentar lectura</button>
+      </div>}
+      {uncertainAddendum && !exit && <div className="journey-previous" role="alert">
+        <p>Se perdió la respuesta. Compruebe si la adenda ya consta en el expediente antes de volver a escribir.</p>
+        <button type="button" className="journey-button" disabled={busy} onClick={() => void perform(refresh)}>Consultar adendas</button>
+      </div>}
       {error && !exit && !confirmClose && <p role="alert" className="journey-error">{error}</p>}
       {feedback && <p role="status" className="journey-feedback">{feedback}</p>}
       <section role="tabpanel" id="attention-panel-prep" aria-labelledby="attention-tab-prep"
@@ -317,8 +347,19 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
           <h2>Nota de la sesión</h2>
           {editable && <span className="journey-muted">{narrative.trim().split(/\s+/).filter(Boolean).length} palabras</span>}
         </div>
+        <div className="journey-note-meta">
+          <strong>{appointment.caseCode}</strong>
+          <span>{saved ? "Versión " + saved.version + " · " + dateLabel(saved.recordedAt) : "Texto de prueba en esta sesión"}</span>
+        </div>
+        {saved?.status === "VALIDATED" && <p className="journey-muted">La nota está cerrada. Para corregirla añada una adenda.</p>}
+        <div className="journey-note-meta">
+          <strong>{appointment.caseCode}</strong>
+          <span>{saved ? "Versión " + saved.version + " · " + dateLabel(saved.recordedAt)
+            : "El texto se conserva en esta vista hasta que lo guarde."}</span>
+        </div>
+        {saved?.status === "VALIDATED" && <p className="journey-muted">La nota está cerrada. Las correcciones se añaden como adendas.</p>}
         {editable && <label htmlFor="session-note">Contenido de la nota
-          <textarea id="session-note" ref={noteEditor} className="journey-note" maxLength={noteLimit} rows={11} disabled={busy}
+          <textarea id="session-note" ref={noteEditor} className="journey-note" maxLength={noteLimit} rows={11} disabled={locked}
             value={narrative} onChange={event => updateNarrative(event.target.value)}
             placeholder="Lo referido, la intervención, los acuerdos y la próxima cita…" /></label>}
         {!editable && saved && <p className="journey-narrative journey-previous">{saved.narrative}</p>}
@@ -328,21 +369,22 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
         </article>)}
         {saved?.status === "VALIDATED" && canTreat && <details>
           <summary>Añadir adenda</summary>
+          <p className="journey-muted">Registre el motivo y el texto nuevo. Se conservará la nota original.</p>
           <form onSubmit={onForm(() => void saveAddendum())}>
-            <label>Motivo de la adenda<input value={addendum.reason} minLength={3} maxLength={400} required disabled={busy}
+            <label>Motivo de la adenda<input value={addendum.reason} minLength={3} maxLength={400} required disabled={locked}
               onChange={event => setAddendum({ ...addendum, reason: event.target.value })} /></label>
-            <label>Texto añadido<textarea rows={3} value={addendum.narrative} maxLength={8000} required disabled={busy}
+            <label>Texto añadido<textarea rows={3} value={addendum.narrative} maxLength={8000} required disabled={locked}
               onChange={event => setAddendum({ ...addendum, narrative: event.target.value })} /></label>
-            <div><button className="journey-button primary" type="submit" disabled={busy}>Guardar adenda</button></div>
+            <div><button className="journey-button primary" type="submit" disabled={locked}>Guardar adenda</button></div>
           </form>
         </details>}
         <div className="journey-actions">
-          {editable && <button type="button" className="journey-button primary" disabled={!dirty || !ready || busy}
+          {editable && <button type="button" className="journey-button primary" disabled={!dirty || !ready || locked}
             onClick={() => void saveDraft()}>Guardar borrador</button>}
-          {canTreat && saved && saved.status !== "VALIDATED" && <button type="button" className="journey-button"
-            disabled={dirty || busy} onClick={() => void validate()}>Validar nota</button>}
+          {canTreat && saved && saved.status !== "VALIDATED" && saved.status !== "IN_REVIEW" && <button type="button" className="journey-button"
+            disabled={dirty || locked} onClick={() => void validate()}>Validar nota</button>}
           {canTreat && encounter?.status === "OPEN" && <button type="button" className="journey-button"
-            disabled={dirty || busy || unfinishedAddendum} onClick={() => setConfirmClose(true)}>Concluir atención</button>}
+            disabled={dirty || locked || unfinishedAddendum} onClick={() => setConfirmClose(true)}>Concluir atención</button>}
           {!copilotOpen && editable && insertion && !insertion.conflict && <button className="journey-button" type="button"
             disabled={busy} onClick={undoInsertion}>Deshacer inserción</button>}
         </div>
@@ -364,15 +406,17 @@ function Attention({ appointment, request, path, record, refresh, resumeDraft, g
     </div>
     {exit && <Decision title="Cambios sin guardar" busy={busy} onCancel={() => setExit(undefined)}>
       {(dirty || unfinishedAddendum) && <p>Guarde lo que escribió o descarte los cambios para continuar.</p>}
+      {pendingCheck && <p>Regrese a la nota para revisar el resultado o confirme la salida sin verificar.</p>}
       {!!scratch && <p>Los apuntes de preparación son temporales y se eliminan al salir.</p>}
       {error && <p className="journey-error" role="alert">{error}</p>}
       <div className="journey-actions">
         <button className="journey-button" type="button" autoFocus disabled={busy} onClick={() => setExit(undefined)}>Seguir escribiendo</button>
-        {((dirty && ready) || (unfinishedAddendum && addendum.reason.trim().length >= 3 && addendum.narrative.trim())) &&
+        {!pendingCheck && ((dirty && ready) || (unfinishedAddendum && addendum.reason.trim().length >= 3 && addendum.narrative.trim())) &&
           <button className="journey-button primary" type="button" disabled={busy} onClick={async () => {
             if (await (dirty ? saveDraft() : saveAddendum())) exit();
           }}>Guardar y salir</button>}
-        <button className="journey-button danger" type="button" disabled={busy} onClick={exit}>Descartar cambios</button>
+        <button className="journey-button danger" type="button" disabled={busy} onClick={exit}>
+          {pendingCheck ? "Salir sin verificar y descartar la edición local" : "Descartar cambios"}</button>
       </div>
     </Decision>}
     {confirmClose && <Decision title="Concluir atención" busy={busy} onCancel={() => setConfirmClose(false)}>
