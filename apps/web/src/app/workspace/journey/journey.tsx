@@ -63,6 +63,7 @@ function Day({ request, day, setDay, open, centerName }: {
   }, []);
   const next = appointments?.find(item => item.status === "CONFIRMED" && item.attendance === "UNRECORDED"
     && item.encounterStatus !== "COMPLETED" && new Date(item.endsAt).getTime() > now);
+  const visibleDrafts = appointments?.filter(item => item.hasDraft).length ?? 0;
   return <section className="journey-day">
     <div className="journey-page-heading">
       <div>
@@ -97,11 +98,15 @@ function Day({ request, day, setDay, open, centerName }: {
       </div>
       <button className="journey-button accent" type="button" onClick={() => open(next, false)}>Preparar consulta</button>
     </section>}
+    {appointments && visibleDrafts > 0 && <p className="journey-draft-count">
+      {visibleDrafts === 1 ? "Tiene un borrador por completar." : "Tiene " + visibleDrafts + " borradores por completar."}
+      {" "}Puede retomarlos desde la cita correspondiente.
+    </p>}
     {appointments && <section className="journey-timeline" aria-labelledby="agenda-heading">
       <h2 id="agenda-heading">Agenda del día</h2>
       {appointments.length === 0 && <p className="journey-muted">No hay citas para este día.</p>}
       {appointments.length > 0 && <ul>{appointments.map(item => {
-        const label = item.hasDraft ? "Continuar borrador" : "Abrir atención";
+        const label = item.hasDraft ? "Continuar borrador" : item.encounterStatus === "OPEN" ? "Retomar atención" : "Abrir atención";
         const completed = item.encounterStatus === "COMPLETED";
         return <li key={item.id} className={next?.id === item.id ? "next" : completed ? "completed" : ""}>
           <span className="journey-range">

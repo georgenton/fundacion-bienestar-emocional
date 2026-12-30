@@ -223,7 +223,13 @@ try {
   await professional.getByRole("alert").filter({ hasText: /no fue posible conectar/i }).waitFor();
   const firstCommitted = await firstLostResponse();
   assert.equal(await note(professional).inputValue(), initialText);
+  await professional.route(`${api}/api/${path}`, route => route.fulfill({ status: 503 }), { times: 1 });
   await button(professional, "Guardar y salir").click();
+  await button(professional, "Seguir escribiendo").click();
+  await button(professional, "Reintentar lectura").click();
+  await professional.getByText("Borrador guardado.", { exact: true }).waitFor();
+  assert.equal(await note(professional).inputValue(), initialText);
+  await button(professional, "Volver a Mi jornada").click();
   await heading(professional, "Mi jornada").waitFor();
   const stored = (await call(professional, path)).encounters.find(item => item.appointmentId === selected.id);
   assert.equal(stored.notes.length, 1);

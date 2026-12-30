@@ -1,0 +1,92 @@
+/* B4 shares the application typography and the three inherited palettes. */
+.clinical-home, .clinical-content, .clinical-stack, .clinical-stack :is(.record, form, label, details) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.clinical-home {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  color: var(--j-text);
+  background: var(--j-surface);
+}
+.clinical-home .clinical-content { container-type: inline-size; }
+.clinical-home :is(h2, h3, h4, h5, h6, p) { margin-block: 0; }
+.clinical-home :is(h3, h4) { line-height: 1.22; }
+.clinical-selector { font-size: .94rem; width: min(100%, 420px); }
+.clinical-home .workspace-nav {
+  display: flex; flex-wrap: wrap; gap: 8px; margin: 0;
+  padding-block: 6px 12px; border-bottom: 1px solid var(--j-line);
+}
+.clinical-home .workspace-nav button[aria-current=page] {
+  background: var(--j-selected); color: var(--j-accent); border-color: var(--j-accent);
+}
+.clinical-context, .clinical-date, .clinical-meta, .journey-note-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap;
+}
+.clinical-context, .clinical-meta, .journey-note-meta { color: var(--j-muted); font-size: .95rem; }
+.clinical-context strong, .journey-note-meta strong { color: var(--j-text); }
+.journey-note-meta { padding: 0 0 12px; margin-bottom: 16px; border-bottom: 1px solid var(--j-line); }
+.journey-draft-count, .clinical-callout {
+  color: var(--j-warning); background: var(--j-warning-bg); border-radius: 10px; padding: 12px 16px;
+}
+.clinical-home .clinical-overview {
+  display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between;
+  padding: 20px; border: 1px solid var(--j-line); border-radius: 16px; background: var(--j-sidebar);
+}
+.clinical-overview h3 { font-size: 1.45rem; margin: 4px 0 6px; }
+.clinical-overview > div { flex: 1 1 260px; }
+.clinical-overview dl { display: flex; flex-wrap: wrap; gap: 12px 22px; margin: 0; }
+.clinical-overview dt { font-size: .9rem; color: var(--j-muted); }
+.clinical-overview dd { font: 700 1.75rem/1.2 "Atkinson Hyperlegible Mono", monospace; margin: 3px 0 0; }
+.clinical-home .clinical-kicker { font: 700 .87rem/1.4 "Atkinson Hyperlegible Mono", monospace; color: var(--j-accent); }
+.clinical-state { display: inline-flex; align-items: center; border-radius: 18px;
+  padding: 4px 12px; background: var(--j-subtle); color: var(--j-text); font-size: .9rem; font-weight: 600; }
+.clinical-home .clinical-stack { gap: 18px; }
+.clinical-home .clinical-stack :is(.record, form, details[open]) {
+  display: grid; gap: 12px; margin-block: 0; align-items: start;
+}
+.clinical-home .clinical-stack details[open] { display: block; }
+.clinical-home .clinical-stack :is(.record, .clinical-confirm) {
+  padding: 18px; border: 1px solid var(--j-line); background: var(--j-surface);
+  border-radius: 14px; box-shadow: none;
+}
+.clinical-home .record > :is(h4,h5,h6) { margin: 0; font-size: 1.1rem; }
+.clinical-stack .clinical-encounter { position: relative; }
+.clinical-home .clinical-note { border-inline-start: 4px solid var(--j-control); }
+.clinical-home .clinical-note[data-state="IN_REVIEW"] { border-inline-start-color: var(--j-warning); }
+.clinical-home .clinical-note[data-state="VALIDATED"] { border-inline-start-color: var(--j-valid); }
+.clinical-home .clinical-note[data-state="RETURNED"] { border-inline-start-color: var(--j-accent); }
+.clinical-home .clinical-stack :is(.clinical-confirm,.clinical-new,.clinical-addendum) {
+  background: var(--j-subtle); border-radius: 10px; padding: 14px;
+}
+.clinical-home .clinical-stack .clinical-note { gap: 10px; }
+.clinical-home :is(button, input, select, textarea, label) { max-width: 100%; min-width: 0; }
+.clinical-home :is(button, summary, select) { min-height: 44px; white-space: normal; }
+.clinical-home :is(summary,label) { color: var(--j-text); }
+.clinical-home summary { padding-block: 10px; color: var(--j-accent); font-weight: 600; }
+.clinical-home :is(summary, button, label) { overflow-wrap: anywhere; }
+.clinical-home .clinical-stack form > button, .clinical-home .record > button { justify-self: start; }
+.clinical-home textarea { font-size: 1rem; line-height: 1.5; border: 1px solid var(--j-control); }
+.clinical-home .clinical-text { line-height: 1.6; max-inline-size: 76ch; }
+.clinical-home :is(button, input, textarea, select, summary):focus-visible {
+  outline: 3px solid var(--j-accent); outline-offset: 3px;
+}
+.clinical-home .clinical-confirm { border-color: var(--j-control); }
+.clinical-home .clinical-actions { gap: 8px; }
+.clinical-home .clinical-actions:empty { display: none; }
+.clinical-home .clinical-stack .check { align-items: center; }
+.clinical-home .clinical-stack input[type="checkbox"] { width: 22px; height: 22px; flex-shrink: 0; }
+.clinical-home .clinical-stack input[type="file"] { width: 100%; overflow: hidden; }
+@container (max-width: 540px) {
+  .clinical-home .clinical-stack :is(.record,.clinical-new,.clinical-confirm) { padding: 12px; }
+  .clinical-home .clinical-stack :is(.clinical-note, .clinical-addendum) { padding: 12px 8px; }
+  .clinical-home .clinical-stack :is(form, .clinical-actions) button { width: 100%; }
+  .clinical-home .clinical-stack select { width: 100%; }
+  .clinical-home .clinical-overview { padding: 14px; gap: 12px; }
+}
+@media (max-width: 560px) {
+  .clinical-home .workspace-nav { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .clinical-home .workspace-nav button { padding-inline: 6px; font-size: .94rem; }
+  .clinical-home.panel { padding: 12px; }
+}

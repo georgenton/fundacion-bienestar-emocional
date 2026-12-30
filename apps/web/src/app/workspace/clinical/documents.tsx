@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
+import { Decision, type Navigate } from "../journey/consultation";
 import { ApiError, dateLabel } from "../../../lib/operations";
 import { purposes } from "./consents";
 import type { Requester } from "../common";
@@ -12,39 +13,76 @@ type Request = { id: string; scope: string; handlerId: string | null; attachment
   status: keyof typeof states };
 const states = { REQUESTED: "Recibida", VERIFIED: "Identidad comprobada", REVIEWED: "Revisada", DELIVERED: "Entregada" };
 
-export function Documents({ path, request, mode }: { path: string; request: Requester; mode: "staff" | "patient" | "practice" }) {
+export function Documents({ path, request, mode, guard }: { path: string; guard?: RefObject<Navigate | null>; request: Requester; mode: "staff" | "patient" | "practice" }) {
   const endpoint = `${path}/files`;
   const data = useResource<Document[]>(request, endpoint);
   const action = useAction(data.reload);
   const [shareCandidate, setShareCandidate] = useState("");
+  const upload = useRef<HTMLFormElement>(null);
+  const [changed, setChanged] = useState(false);
+  const [exit, setExit] = useState<() => void>();
+  useImperativeHandle(guard ?? null, () => (next: () => void) => {
+    if (action.busy) return;
+    if (changed) setExit(() => next);
+    else next();
+  });
+  useEffect(() => {
+    if (!changed) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [changed]);
   if (!data.value) return <Loading error={data.error} />;
   const files = data.value;
   const canUpload = mode !== "patient";
-  return <div className="clinical-stack">
+  return <div className="clinical-stack clinical-files">
     <h3>{mode === "patient" ? "Documentos compartidos" : "Archivos privados"}</h3>
+    <p className="muted">{mode === "patient" ? "Cada descarga corresponde a la versión que compartió el equipo con usted."
+      : mode === "practice" ? "Estos documentos pertenecen a su práctica supervisada."
+      : "Cada versión se guarda en privado. Revise el documento y el destinatario antes de compartir."}</p>
     {files.length === 0 && <p className="muted">No hay documentos disponibles.</p>}
     {files.map(file => <article key={file.id} className="record">
-      <h4>{file.title} · v{file.version}</h4>
-      <p>{file.bytes} bytes{file.share && ` · Compartido el ${dateLabel(file.share.sharedAt)}`}</p>
+      <div className="clinical-date">
+        <h4>{file.title} · v{file.version}</h4>
+        <span className="clinical-state">{file.share ? "Compartida con la persona atendida" : "Privada"}</span>
+      </div>
+      {file.previousId && <p className="muted">Versión posterior. El acceso se determina por archivo.</p>}
+      <p className="clinical-meta">{file.bytes} bytes{file.share && ` · Compartido el ${dateLabel(file.share.sharedAt)}`}</p>
       <button type="button" className="secondary" disabled={action.busy}
         onClick={() => void action.run(() => downloadPrivate(request, `clinical/files/${file.id}`, "documento-sintetico.txt"))}>Descargar {file.title}</button>
       {mode === "staff" && file.kind === "CASE_DOCUMENT" && !file.share && (shareCandidate === file.id
-        ? <form onSubmit={onForm(form => void action.run(() => request(`${endpoint}/${file.id}/share`, { reviewed: form.has("reviewed") })))}>
+        ? <form className="clinical-confirm" onSubmit={onForm(form => void action.run(() => request(`${endpoint}/${file.id}/share`, { reviewed: form.has("reviewed") })))}>
+          <p>La persona atendida de este caso podrá descargar {file.title} · v{file.version}.
+            El acceso se concede a esta versión y se conserva el registro de entrega.</p>
           <label className="check"><input type="checkbox" name="reviewed" required />Revisé esta versión y los datos de terceros.</label>
-          <button disabled={action.busy}>Confirmar publicación al paciente</button>
+          <div className="clinical-actions">
+            <button disabled={action.busy}>Confirmar publicación al paciente</button>
+            <button type="button" className="secondary" disabled={action.busy} onClick={() => setShareCandidate("")}>Cancelar publicación</button>
+          </div>
         </form>
-        : <button type="button" className="secondary" onClick={() => setShareCandidate(file.id)}>Compartir esta versión</button>)}
+        : <button type="button" disabled={action.busy} className="secondary" onClick={() => setShareCandidate(file.id)}>Compartir esta versión</button>)}
     </article>)}
+    {exit && <Decision title="Archivo sin guardar" busy={action.busy} onCancel={() => setExit(undefined)}>
+      <p>Al salir se descartarán la selección del archivo y los datos de esta versión.</p>
+      <div className="clinical-actions">
+        <button type="button" autoFocus onClick={() => setExit(undefined)}>Continuar con el archivo</button>
+        <button type="button" className="secondary" onClick={exit}>Descartar cambios</button>
+      </div>
+    </Decision>}
     {canUpload && <details><summary>Subir archivo sintético</summary>
-      <form onSubmit={onForm(form => void action.run(async () => {
+      <form ref={upload} onChange={() => setChanged(true)} onSubmit={onForm(form => void action.run(async () => {
         const file = form.get("file");
         if (!(file instanceof File) || file.size < 1 || file.size > 16384) throw new ApiError("ATTACHMENT_SIZE_INVALID", 400);
         const prev = files.find(item => item.id === form.get("previousId"));
+        if (form.get("previousId") && !prev) throw new ApiError("RECORD_VERSION_CHANGED", 409);
         const payload = new Uint8Array(await file.arrayBuffer());
         await request(endpoint, { name: file.name, mediaType: file.type || "text/plain",
           data: btoa(String.fromCharCode(...payload)), title: form.get("title"),
           previousId: prev?.id, consentId: prev ? prev.consentId : form.get("consentId") || undefined });
+        upload.current?.reset();
+        setChanged(false);
       }))}>
+        <fieldset disabled={action.busy} className="clinical-stack">
         <label>Título<input name="title" minLength={3} maxLength={140} required /></label>
         <label>Archivo UTF-8 .txt de hasta 16 KiB<input type="file" name="file" required accept=".txt,text/plain" /></label>
         {files.length > 0 && <label>Nueva versión de<select name="previousId">
@@ -54,6 +92,7 @@ export function Documents({ path, request, mode }: { path: string; request: Requ
         </select></label>}
         {mode === "staff" && <ConsentEvidenceOptions path={path} request={request} />}
         <button disabled={action.busy}>Guardar archivo privado</button>
+        </fieldset>
       </form>
     </details>}
     {action.feedback}

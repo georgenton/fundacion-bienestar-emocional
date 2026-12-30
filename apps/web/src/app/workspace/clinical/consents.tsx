@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { Decision } from "../journey/consultation";
 import { dateLabel } from "../../../lib/operations";
 import type { Requester } from "../common";
 import { Loading, onForm, useAction, useResource } from "./shared";
@@ -14,20 +16,24 @@ export function Consents({ path, request, patient }: { path: string; request: Re
   const endpoint = `${path}/consents`;
   const data = useResource<Evidence>(request, endpoint);
   const action = useAction(data.reload);
+  const [withdrawal, setWithdrawal] = useState<Consent>();
   if (!data.value) return <Loading error={data.error} />;
   const { templates, history } = data.value;
-  return <div className="clinical-stack">
+  return <div className="clinical-stack clinical-consents">
     <h3>Consentimientos de prueba</h3>
+    <p className="muted">Cada finalidad conserva la versión que se aceptó. Al retirarla queda el registro de lo ocurrido.</p>
     {templates.map(template => {
       const latest = history.find(item => item.template.purpose === template.purpose);
       return <article className="record" key={template.id}>
         <h4>{purposes[template.purpose]} · Versión {template.version}</h4>
         <p>{template.body}</p>
+        <small>{patient ? "Portal personal" : "Registro presencial con testigo"} · Texto de ensayo</small>
         {latest?.withdrawnAt && <p role="status" className="message">Retirado. Revisión del proceso pendiente.</p>}
         {latest && !latest.withdrawnAt && <>
           <p>Aceptación vigente: versión {latest.template.version}.</p>
+          {latest.template.id !== template.id && <p>La aceptación anterior sigue registrada. Revise la versión publicada antes de aceptarla.</p>}
           <button type="button" className="secondary"
-            disabled={action.busy} onClick={() => void action.run(() => request(`${endpoint}/${latest.id}/withdraw`, {}))}>
+            disabled={action.busy} onClick={() => setWithdrawal(latest)}>
             {patient ? "Retirar aceptación" : "Registrar retirada"}
           </button>
         </>}
@@ -41,7 +47,23 @@ export function Consents({ path, request, patient }: { path: string; request: Re
         </form>}
       </article>;
     })}
-    {action.feedback}
+    {withdrawal && <Decision title="Retirar aceptación" busy={action.busy} onCancel={() => setWithdrawal(undefined)}>
+      <p>{purposes[withdrawal.template.purpose]} · Versión {withdrawal.template.version}</p>
+      <p>{withdrawal.template.purpose === "INTERN_PARTICIPATION"
+        ? "Se interrumpirá el acceso del pasante vinculado a esta práctica."
+        : "El centro deberá revisar el consentimiento antes de iniciar una nueva atención."}
+        {" "}Se conservan las notas y la evidencia registrada.</p>
+      <div className="clinical-actions">
+        <button autoFocus type="button" className="secondary" disabled={action.busy}
+          onClick={() => setWithdrawal(undefined)}>Conservar aceptación</button>
+        <button type="button" disabled={action.busy} onClick={() => void action.run(async () => {
+          await request(`${endpoint}/${withdrawal.id}/withdraw`, {});
+          setWithdrawal(undefined);
+        })}>Confirmar retirada</button>
+      </div>
+      {action.feedback}
+    </Decision>}
+    {!withdrawal && action.feedback}
     {history.length > 0 && <div><h4>Historial de evidencias</h4>{history.map(item => <details key={item.id}>
       <summary>{purposes[item.template.purpose]} · Versión {item.template.version} · {dateLabel(item.acceptedAt)}</summary>
       <p>{item.medium === "PATIENT_PORTAL" ? "Aceptación del paciente autenticado" : "Evidencia registrada por personal"}</p>
