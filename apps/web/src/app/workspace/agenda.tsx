@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ApiError, dateLabel, explain, localDay, modalities, moveDay, tariffLabel, timeLabel, toInstant, timezone,
+import type { RefObject } from "react";
+import type { Navigate } from "./journey/consultation";
+import { AbsencePanel } from "./absences";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import { ApiError, dateLabel, clockLabel, explain, localDay, modalities, moveDay, tariffLabel, timeLabel, toInstant, timezone,
   type CaseSummary, type Catalog, type Modality, type Professional } from "../../lib/operations";
 import { field, ProfessionalOptions, SubmitForm, type Requester } from "./common";
 
@@ -22,15 +25,107 @@ type Appointment = {
 
 const states = { HELD: "Reserva temporal", CONFIRMED: "Confirmada", CANCELLED: "Cancelada", RESCHEDULED: "Reprogramada" };
 const attributions = { PATIENT: "Paciente", PROFESSIONAL: "Profesional", ADMINISTRATIVE: "Recepción" };
+const shortDay = new Intl.DateTimeFormat("es-EC", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const hourText = (hour: number) => String(hour).padStart(2, "0") + ":00";
+
+function DayPlan({ date, catalog, professional }: {
+  date: string; catalog: Catalog; professional: Professional | undefined;
+}) {
+  const weekday = new Date(date + "T00:00Z").getUTCDay() || 7;
+  const plan = catalog.schedule;
+  const center = plan?.hours.filter(h => h.weekday === weekday) ?? [];
+  const personal = professional?.workingHours.find(h => h.weekday === weekday);
+  const clock = (minutes: number) => hourText(Math.floor(minutes / 60)).slice(0, 3) + String(minutes % 60).padStart(2, "0");
+  const closed = plan && (plan.closed.includes(date) || !center.length);
+  const start = toInstant(date + "T00:00");
+  const end = toInstant(moveDay(date, 1) + "T00:00");
+  const absences = (professional ? [professional] : catalog.professionals).flatMap(person =>
+    person.absences.filter(span => span.startsAt < end && span.endsAt > start).map(span =>
+      <span key={span.id} className="agenda-block">
+        Bloqueo · {!professional && person.person.displayName + " · "}
+        {span.startsAt < start ? "00:00" : timeLabel(span.startsAt)}–{span.endsAt >= end ? "24:00" : timeLabel(span.endsAt)}
+      </span>));
+  return <>
+    {closed ? <span className="agenda-block">Centro cerrado</span> : center.map(h =>
+      <span key={h.open}>Centro {clock(h.open)}–{clock(h.close)}</span>)}
+    {professional && <span>{personal ? clock(personal.opensMinute) + "–" + clock(personal.closesMinute) : "Sin jornada habitual"}</span>}
+    {absences}
+  </>;
+}
+
+function Calendar({ day, weekly, rows, catalog, filter, onDay }: {
+  day: string; weekly: boolean; rows: Appointment[]; catalog: Catalog; filter: string;
+  onDay: (date: string) => void;
+}) {
+  const team = catalog.professionals.filter(person => !filter || person.id === filter);
+  // Keep appointments with historical professionals visible, even if the directory changed.
+  const people = new Map(team.map(person => [person.id, person.person.displayName]));
+  for (const item of rows) people.set(item.professionalId, item.professional.person.displayName);
+  const columns = weekly
+    ? Array.from({ length: 7 }, (_, index) => ({ date: moveDay(day, index), professionalId: filter, label: "" }))
+    : Array.from(people, ([professionalId, label]) => ({ date: day, professionalId, label }));
+  if (!columns.length) return null;
+
+  const bookings = columns.map(({ date, professionalId }) => {
+    const start = Date.parse(toInstant(date + "T00:00"));
+    const end = Date.parse(toInstant(moveDay(date, 1) + "T00:00"));
+    return rows.filter(item => (!professionalId || item.professionalId === professionalId) &&
+      Date.parse(item.startsAt) < end && Date.parse(item.occupiedUntil) > start);
+  });
+  const hourOf = (time: string) => Number(clockLabel(time).slice(0, 2));
+  const first = Math.min(8, ...rows.map(item => localDay(item.startsAt) < day ? 0 : hourOf(item.startsAt)));
+  const last = Math.max(17, ...rows.map(item => localDay(item.startsAt) !== localDay(item.occupiedUntil) ? 23 : hourOf(item.occupiedUntil)));
+  const hours = Array.from({ length: last - first + 1 }, (_, index) => first + index);
+  return <div className="agenda-scroll" role="region" tabIndex={0} aria-label={weekly ? "Calendario semanal" : "Calendario diario"}>
+    <table className="agenda-matrix">
+      <caption>{weekly ? "Semana" : "Día"} · {days.format(new Date(day + "T00:00Z"))}</caption>
+      <thead><tr><th scope="col">Hora</th>
+        {columns.map(({ date, professionalId, label }) => <th key={date + professionalId} scope="col">
+          {weekly ? <button type="button" className="secondary" onClick={() => onDay(date)}>
+            {shortDay.format(new Date(date + "T00:00Z"))}</button> : label}
+          <DayPlan date={date} catalog={catalog} professional={team.find(person => person.id === professionalId)} />
+        </th>)}
+      </tr></thead>
+      <tbody>{hours.map(hour => <tr key={hour}>
+        <th scope="row">{hourText(hour)}</th>
+        {columns.map(({ date, professionalId }, index) => {
+          const from = Date.parse(toInstant(date + "T" + hourText(hour)));
+          const until = from + 3_600_000;
+          const hits = bookings[index]!.filter(row => Date.parse(row.startsAt) < until && Date.parse(row.occupiedUntil) > from);
+          return <td key={date + professionalId}>{hits.map(item => {
+            const continuation = Date.parse(item.startsAt) < from;
+            const history = item.status === "CANCELLED" || item.status === "RESCHEDULED";
+            return <button type="button" key={item.id} className="slot-entry secondary" data-state={item.status}
+              onClick={() => document.getElementById("booking-" + item.id)?.focus()}>
+              <strong>{continuation ? (Date.parse(item.endsAt) <= from ? "Margen" : "Continúa") : timeLabel(item.startsAt) + "–" + timeLabel(item.endsAt)}</strong>
+              {weekly && <span>{item.professional.person.displayName}</span>}
+              <span>{item.careCase.referenceCode} · {item.attendance === "UNRECORDED" ? states[item.status] : item.attendance === "ATTENDED" ? "Atendida" : "Inasistencia"}</span>
+              {item.room && <span>{item.room}</span>}
+              {item.marginMinutes > 0 && !history && <span>Margen hasta {timeLabel(item.occupiedUntil)}</span>}
+            </button>;
+          })}</td>;
+        })}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
 const days = new Intl.DateTimeFormat("es-EC", { timeZone: "UTC", dateStyle: "full" });
 
 export function Agenda({
-  request, catalog, canManage, ledger, initialCase, cases,
-}: { request: Requester; catalog: Catalog; canManage: boolean; ledger: boolean; initialCase: string; cases: CaseSummary[] }) {
+  guard, request, catalog, canManage, ledger, initialCase, cases, reload, configure, administrator,
+}: { guard: RefObject<Navigate | null>; request: Requester; catalog: Catalog; canManage: boolean; ledger: boolean; initialCase: string; cases: CaseSummary[];
+  reload: (() => Promise<Catalog>) | undefined; configure: (id: string) => void; administrator: boolean }) {
+  const absence = useRef<(() => boolean) | null>(null);
+  const canLeave = () => !absence.current || absence.current();
+  useImperativeHandle(guard, () => next => { if (canLeave()) next(); });
   const [day, setDay] = useState(() => localDay());
   const [view, setView] = useState("1");
   const range = view === "list" ? 7 : Number(view);
   const [filter, setFilter] = useState("");
+  const [room, setRoom] = useState("");
+  const [state, setState] = useState("");
+  const [loading, setLoading] = useState(true);
   const [estimate, setEstimate] = useState<(Estimate & { input: string })>();
   const [caseId, setCaseId] = useState(initialCase);
   const [rows, setRows] = useState<Appointment[]>([]);
@@ -46,13 +141,18 @@ export function Agenda({
       ...(filter ? { professionalId: filter } : {}),
     });
     setError("");
+    setLoading(true);
     request<{ appointments: Appointment[] }>(`agenda/appointments?${query}`, undefined, controller.signal)
       .then(result => { if (!controller.signal.aborted) setRows(result.appointments); })
-      .catch(error => { if (!controller.signal.aborted) { setRows([]); setError(explain(error)); } });
+      .catch(error => { if (!controller.signal.aborted) { setRows([]); setError(explain(error)); } })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [day, range, filter, revision, request]);
 
   const professionals = catalog.professionals;
+  const chosenProfessional = professionals.find(item => item.id === filter);
+  const rooms = Array.from(new Set([...(catalog.schedule?.rooms ?? []), ...rows.flatMap(item => item.room ? [item.room] : []), ...(room ? [room] : [])]));
+  const visible = rows.filter(item => (!state || item.status === state) && (!room || item.room === room));
   const bookableCases = cases.filter(item => item.status === "OPEN" && item.serviceId &&
     catalog.services.some(service => service.id === item.serviceId && service.enabled && item.modality && service.modalities.includes(item.modality)));
   function eligible(id: string) {
@@ -68,6 +168,7 @@ export function Agenda({
     try {
       const result = await request<Appointment>(`agenda/appointments/${route}`, { ...input, requestId: key });
       requestKeys.current.delete(operation);
+      setRoom(""); setState("");
       setRevision(value => value + 1);
       if (!route.endsWith("/cancel") && !route.endsWith("/attendance")) setDay(localDay(result.startsAt));
       setMessage(`${states[result.status]} · ${dateLabel(result.startsAt)}`);
@@ -90,7 +191,7 @@ export function Agenda({
       <div className="agenda-toolbar">
         <label>Fecha de la agenda<input type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); }} /></label>
         <label>Vista<select value={view} onChange={event => setView(event.target.value)}><option value={1}>Diaria</option><option value={7}>Semanal</option><option value="list">Lista de siete días</option></select></label>
-        {canManage ? <label>Filtrar por profesional<select value={filter} onChange={event => setFilter(event.target.value)}>
+        {canManage ? <label>Filtrar por profesional<select value={filter} onChange={event => { if (canLeave()) setFilter(event.target.value); }}>
           <ProfessionalOptions professionals={professionals} placeholder="Todos los profesionales" />
         </select></label> : null}
         <div className="actions">
@@ -98,6 +199,30 @@ export function Agenda({
           <button type="button" className="secondary" onClick={() => setDay(moveDay(day, range))}>Siguiente</button>
         </div>
       </div>
+      <div className="agenda-filters">
+        <label>Estado de la cita<select value={state} onChange={event => setState(event.target.value)}>
+          <option value="">Todos los estados</option>
+          {Object.entries(states).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        </select></label>
+        <label>Consultorio<select value={room} onChange={event => setRoom(event.target.value)}>
+          <option value="">Todos los consultorios</option>
+          {rooms.map(name => <option key={name} value={name}>{name}</option>)}
+        </select></label>
+        <button type="button" className="secondary" onClick={() => { if (!canLeave()) return; setFilter(""); setState(""); setRoom(""); }}>Quitar filtros</button>
+        <button type="button" className="secondary" onClick={() => setDay(localDay())}>Hoy</button>
+      </div>
+      {reload && <div className="agenda-links">
+        <button type="button" className="secondary" onClick={() => configure("professional-hours")}>Jornadas y bloqueos</button>
+        {administrator && <>
+          <button type="button" className="secondary" onClick={() => configure("closures")}>Cierres del centro</button>
+          <button type="button" className="secondary" onClick={() => configure("rooms")}>Consultorios</button>
+        </>}
+        {chosenProfessional && <details key={chosenProfessional.id} className="action-details">
+          <summary>Bloquear horarios · {chosenProfessional.person.displayName}</summary>
+          <p>La ausencia impide nuevas citas durante el intervalo. Revise las afectadas antes de reprogramar.</p>
+          <AbsencePanel protection={absence} day={day} professional={chosenProfessional} request={request} reload={reload} />
+        </details>}
+      </div>}
       {canManage ? <details className="action-details" open={Boolean(initialCase)}>
         <summary>Reservar cita</summary>
         <SubmitForm label={estimate ? "Crear reserva temporal" : "Revisar disponibilidad y precio"} submit={async data => {
@@ -108,6 +233,7 @@ export function Agenda({
             setEstimate({ ...price, input: fingerprint });
             return "Revise la tarifa vigente para la fecha elegida antes de apartar.";
           }
+          if (!canLeave()) return;
           const held = await mutate("hold", { ...selection, quote: estimate.quote });
           setEstimate(undefined);
           setFilter("");
@@ -125,19 +251,27 @@ export function Agenda({
       </details> : null}
       {message ? <p className="status" role="status">{message}</p> : null}
       {error ? <p className="message" role="alert">{error}</p> : null}
-      {!rows.length && !error ? <p className="muted">No hay citas visibles en este período.</p> : null}
-      {view === "list" ? rows.map(item => <div className="agenda-day" key={item.id}>
-        <strong>{dateLabel(item.startsAt)}</strong>
-        <AppointmentCard item={item} ledger={ledger} canManage={canManage} professionals={eligible(item.caseId)} mutate={mutate} request={request} />
-      </div>) : Array.from({ length: range }, (_, i) => moveDay(day, i)).map(date => {
-        const items = rows.filter(row => localDay(row.startsAt) === date ||
-          (date === day && localDay(row.startsAt) < day));
-        return items.length ? <div key={date} className="agenda-day">
-          <h3>{days.format(new Date(`${date}T00:00:00Z`))}</h3>
-          {items.map(item => <AppointmentCard key={item.id} item={item} ledger={ledger} canManage={canManage}
-            professionals={eligible(item.caseId)} mutate={mutate} request={request} />)}
-        </div> : null;
-      })}
+      {loading && <p role="status">Consultando citas…</p>}
+      {!loading && !error && <>
+        <div className="agenda-legend">
+          <span>Atendida</span><span>Inasistencia</span>
+          <strong>{visible.length} de {rows.length} citas</strong>
+          {Object.entries(states).map(([code, label]) => <span key={code} data-state={code}>{label}</span>)}
+        </div>
+        {rows.length === 500 && <p role="status">Límite de consulta alcanzado. Reduzca el período o elija un profesional.</p>}
+        {view !== "list" && <Calendar day={day} weekly={range === 7} catalog={catalog} filter={filter} rows={visible}
+          onDay={date => { setDay(date); setView("1"); }} />}
+        {!visible.length && <p className="muted">No hay citas visibles en este período.</p>}
+        {Array.from({ length: range }, (_, i) => moveDay(day, i)).map(date => {
+          const items = visible.filter(row => localDay(row.startsAt) === date ||
+            (date === day && localDay(row.startsAt) < day));
+          return items.length ? <div key={date} className="agenda-day">
+            <h3>{days.format(new Date(date + "T00:00Z"))} · {items.length}</h3>
+            {items.map(item => <AppointmentCard key={item.id} item={item} ledger={ledger} canManage={canManage}
+              professionals={eligible(item.caseId)} mutate={mutate} request={request} />)}
+          </div> : null;
+        })}
+      </>}
     </section>
   );
 }
@@ -151,7 +285,7 @@ function AppointmentCard({ item, ledger, canManage, professionals, mutate, reque
   const financeKey = useRef<string>(undefined);
   const edit = canManage && item.attendance === "UNRECORDED";
   return (
-    <article className="record appointment" data-appointment-status={item.status}>
+    <article tabIndex={-1} id={"booking-" + item.id} className="record appointment" data-appointment-status={item.status}>
       <div className="row-content">
         <div><strong>{timeLabel(item.startsAt)}–{timeLabel(item.endsAt)} · {item.serviceName}</strong>
           <p>{item.professional.person.displayName} · {modalities[item.modality]}{item.modality === "IN_PERSON" && (" · " + (item.room ?? "Sin consultorio asignado"))}</p></div>

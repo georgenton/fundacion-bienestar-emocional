@@ -184,8 +184,12 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
       {pane === "people" && canSeePeople ? <People guard={guard} request={request} catalog={catalog} book={id => void selectPane("agenda", id)}
         canRevoke={scope.capabilities.includes("account:disable")} /> : null}
       {pane === "cases" ? <CaseList request={request} cases={cases} /> : null}
-      {pane === "agenda" && canSeeAgenda ? <Agenda key={initialCase} request={request} catalog={catalog}
-        canManage={canManageAgenda} ledger={!!economy} initialCase={initialCase} cases={cases} /> : null}
+      {pane === "agenda" && canSeeAgenda ? <Agenda guard={guard} key={initialCase} request={request} catalog={catalog}
+        canManage={canManageAgenda} reload={canConfigure ? reloadCatalog : undefined}
+        administrator={scope.roleCodes.includes("OPERATIONS_ADMIN")} configure={id => navigate(() => {
+          void selectPane("catalog");
+          requestAnimationFrame(() => document.getElementById(id)?.focus());
+        })} ledger={!!economy} initialCase={initialCase} cases={cases} /> : null}
       {pane === "clinical" && clinical ? <ClinicalWorkspace cases={cases} roles={scope.roleCodes} coordinator={coordinator} request={request} guard={guard} /> : null}
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}

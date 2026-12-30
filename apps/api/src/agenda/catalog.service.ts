@@ -249,9 +249,14 @@ export class CatalogService {
     const startsAt = instant(input.startsAt);
     const endsAt = instant(input.endsAt);
     if (startsAt >= endsAt) invalid("ABSENCE_PERIOD_INVALID");
-    return this.configure(actor, "PROFESSIONAL_ABSENCE_CREATE", "ProfessionalAbsence", async (db, now) => {
+    const action = "PROFESSIONAL_ABSENCE_CREATE";
+    return this.configure(actor, action, "ProfessionalAbsence", async (db, now) => {
       await this.requireProfessional(db, professionalId, now);
-      const absence = await db.professionalAbsence.create({ data: { professionalId, startsAt, endsAt } });
+      const period = { professionalId, startsAt, endsAt };
+      const { id } = await revisionWrite(db, actor, action, input.requestId, period, () =>
+        db.professionalAbsence.create({ data: period, select: { id: true } }));
+      const absence = await db.professionalAbsence.findUnique({ where: { id } });
+      if (!absence) throw new NotFoundException({ code: "ABSENCE_NOT_AVAILABLE" });
       return { ...absence, conflicts: await this.conflicts(db, absence, now) };
     }, result => result.id);
   }

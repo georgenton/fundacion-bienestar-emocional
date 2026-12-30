@@ -1,9 +1,10 @@
 "use client";
 
+import { AbsencePanel } from "./absences";
 import { CenterHours } from "./center-hours";
 import { type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Navigate } from "./journey/consultation";
-import { dateLabel, explain, modalities, tariffLabel, toInstant, type Absence, type Catalog, type Service } from "../../lib/operations";
+import { dateLabel, modalities, tariffLabel, toInstant, type Catalog, type Service } from "../../lib/operations";
 import { field, ProfessionalOptions, ServiceOptions, SubmitForm, type Requester } from "./common";
 
 const priceField = { type: "text", inputMode: "decimal", pattern: "[0-9]{1,7}([.,][0-9]{1,2})?", placeholder: "0,00" } as const;
@@ -18,10 +19,6 @@ const weekdays = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado
 const hoursLabel = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const toMinute = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
-type AbsenceConflicts = Absence & {
-  conflicts: { id: string; startsAt: string; endsAt: string; status: string; careCase: { referenceCode: string } }[];
-};
-
 function ServiceDirectory({ catalog, selected, select }: {
   catalog: Catalog; selected: string; select: (id: string) => void;
 }) {
@@ -149,8 +146,6 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   const [saved, setSaved] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [professionalId, setProfessionalId] = useState("");
-  const [conflicts, setConflicts] = useState<AbsenceConflicts>();
-  const [error, setError] = useState("");
   const service = catalog.services.find(item => item.id === serviceId);
   const [base, setBase] = useState("");
   const [editing, setEditing] = useState(false);
@@ -159,12 +154,14 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
   const [formRevision, setFormRevision] = useState(0);
 
   const hours = useRef<{ leave: () => boolean } | null>(null);
+  const absence = useRef<(() => boolean) | null>(null);
   const decision = useRef<HTMLDialogElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   const destination = useRef<(() => void) | null>(null);
 
   function leave(next: () => void) {
     if (saving || decision.current?.open || (hours.current && !hours.current.leave())) return;
+    if (absence.current && !absence.current()) return;
     if (!dirty) return next();
     destination.current = next;
     decision.current?.showModal();
@@ -358,8 +355,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
       <section className="panel">
         <div className="section-heading"><h2 id="professional-hours" tabIndex={-1}>Disponibilidad</h2><small>America/Guayaquil</small></div>
         <label>Profesional para configurar<select value={professionalId} onChange={event => {
-          setProfessionalId(event.target.value);
-          setConflicts(undefined);
+          if (!absence.current || absence.current()) setProfessionalId(event.target.value);
         }}><ProfessionalOptions professionals={catalog.professionals} /></select></label>
         {professional ? <>
           <div className="action-details">
@@ -384,51 +380,7 @@ export function CatalogPane({ request, catalog, reload, slug, administrator, gua
               <label>Disponibilidad<select name="enabled"><option value="true">Disponible</option><option value="false">No disponible</option></select></label>
             </SubmitForm>
           </div>
-          <details className="action-details">
-            <summary>Registrar ausencia</summary>
-            <SubmitForm label="Guardar ausencia" submit={async (data, form) => {
-              const result = await request<AbsenceConflicts>("agenda/catalog/absences", {
-                professionalId: professional.id, startsAt: toInstant(field(data, "start")), endsAt: toInstant(field(data, "end")),
-              });
-              setConflicts(result);
-              form.reset();
-              await reload();
-              return result.conflicts.length ? "Ausencia guardada. Revise las citas afectadas." : "Ausencia guardada sin citas afectadas.";
-            }}>
-              <label>Inicio de la ausencia<input type="datetime-local" name="start" required /></label>
-              <label>Fin de la ausencia<input type="datetime-local" name="end" required /></label>
-            </SubmitForm>
-          </details>
-          {professional.absences.length ? <ul className="compact-list">
-            {professional.absences.map(absence => (
-              <li key={absence.id}>
-                <p>{dateLabel(absence.startsAt)} → {dateLabel(absence.endsAt)}</p>
-                <div className="actions">
-                  <button type="button" className="secondary" onClick={async () => {
-                    try { setError(""); setConflicts(await request<AbsenceConflicts>(`agenda/catalog/absences/${absence.id}/conflicts`)); }
-                    catch (error) { setError(explain(error)); }
-                  }}>Ver citas afectadas</button>
-                  <button type="button" className="secondary" onClick={async () => {
-                    try {
-                      setError("");
-                      await request(`agenda/catalog/absences/${absence.id}/remove`, {});
-                      setConflicts(undefined);
-                      await reload();
-                    } catch (error) { setError(explain(error)); }
-                  }}>Retirar ausencia</button>
-                </div>
-              </li>
-            ))}
-          </ul> : null}
-          {error ? <p className="message" role="alert">{error}</p> : null}
-          {conflicts ? (
-            <article className="record" role="status">
-              <strong>{conflicts.conflicts.length ? "Citas que requieren resolución" : "Sin citas afectadas"}</strong>
-              <ul className="compact-list">
-                {conflicts.conflicts.map(item => <li key={item.id}>{dateLabel(item.startsAt)} · {item.careCase.referenceCode} · {item.status === "HELD" ? "Reserva" : "Confirmada"}</li>)}
-              </ul>
-            </article>
-          ) : null}
+          <AbsencePanel protection={absence} key={professional.id} professional={professional} request={request} reload={reload} />
         </> : <p className="muted">Seleccione un profesional habilitado para configurar su horario y ausencias.</p>}
       </section>
     </div>
