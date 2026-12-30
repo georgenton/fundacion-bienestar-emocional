@@ -14,7 +14,7 @@ Ver scripts/verify-center-trial.mjs para día, semana, lista, detalle y foco, bl
 
 ## Mapa para Claude Design y la revisión de B4
 
-Origen del inventario UI-201 a UI-214, registro de B4 del 28 de diciembre. B4 v1 · diseño recibido; contratos y lógica en corrección. El corte web y las decisiones propuestas se detallan en [la ficha clínica](38_clinica_b4.md). Este mapa conserva separadas las 105 filas de los inventarios recibidos. Puntos de lectura en database/schema.prisma, apps/api/src/clinical/clinical-records.service.ts, apps/api/src/clinical/clinical-access.ts, packages/access-policy/src y docs/24_jornada_profesional.md. La revisión debe seguir la pertenencia al centro, vigencia de la asignación y acción permitida en cada transacción.
+Origen del inventario UI-201 a UI-214, registro de B4 del 28 de diciembre. B4 v1.1 recibido, A04-R1 y A06 pendientes del diseño v1.2. El corte web y las decisiones propuestas se detallan en [la ficha clínica](38_clinica_b4.md). Este mapa conserva separadas las 105 filas de los inventarios recibidos. Puntos de lectura en database/schema.prisma, apps/api/src/clinical/clinical-records.service.ts, apps/api/src/clinical/clinical-access.ts, packages/access-policy/src y docs/24_jornada_profesional.md. La revisión debe seguir la pertenencia al centro, vigencia de la asignación y acción permitida en cada transacción.
 
 | UI | Reutilizar | Comprobación y brecha |
 |---|---|---|

@@ -1,6 +1,7 @@
 "use client";
 
 import { type RefObject, useRef, useState } from "react";
+import { complete, differs, NoteFields, notePayload, type FormNote, type NoteTemplate } from "./template-fields";
 import { ApiError, dateLabel } from "../../../lib/operations";
 import type { Requester } from "../common";
 import type { Navigate } from "../journey/consultation";
@@ -15,21 +16,20 @@ export const functions = {
   INTERN: "Pasante",
 };
 export type ClinicalFunction = keyof typeof functions;
-type Note = { id: string; authorId: string; authorFunction: ClinicalFunction; status: keyof typeof noteStates;
+type Note = FormNote & { id: string; authorId: string; authorFunction: ClinicalFunction; status: keyof typeof noteStates;
   version: number; narrative: string; templateVersion: string; recordedAt: string; validatedAt: string | null;
   addenda: { id: string; createdAt: string; reason: string; narrative: string }[];
   reviews: { id: string; createdAt: string; transition: keyof typeof noteStates; remarks: string | null }[] };
 type Encounter = { id: string; status: "OPEN" | "COMPLETED"; occurredAt: string; notes: Note[];
   documentation: { total: number; validated: number; pending: number };
   pendingNotes: { id: string; status: keyof typeof noteStates; authorFunction: ClinicalFunction; responsibleName: string }[] };
-type ClinicalRecord = { encounters: Encounter[]; appointments: { id: string; startsAt: string }[];
+type ClinicalRecord = { templates?: NoteTemplate[]; encounters: Encounter[]; appointments: { id: string; startsAt: string }[];
   function: ClinicalFunction; actorId: string };
 
 export function Records({ path, request, guard }: { path: string; request: Requester; guard: RefObject<Navigate | null> }) {
   const data = useResource<ClinicalRecord>(request, path);
   const action = useAction(data.reload);
   const { editor, feedback, busy, dirty } = useRecordEdits(guard, data.reload);
-  const draftIds = useRef(new Map<string, string>());
   const [onlyReview, setOnlyReview] = useState(false);
   const stage = data.value;
   if (!stage) return <Loading error={data.error} />;
@@ -65,7 +65,7 @@ export function Records({ path, request, guard }: { path: string; request: Reque
     {action.feedback}
     {feedback}
     {!onlyReview && stage.encounters.length === 0 && <p className="muted">Aún no hay atenciones disponibles.</p>}
-    {displayed.map(encounter => <article className="record clinical-encounter" key={encounter.id}>
+    {displayed.map(encounter => <article className="record clinical-encounter" key={encounter.id} data-encounter={encounter.id}>
       <div className="clinical-date">
         <h4>Atención del {dateLabel(encounter.occurredAt)}</h4>
         <p className="clinical-state">{encounter.status === "OPEN" ? "Abierta" : "Concluida"}</p>
@@ -81,20 +81,8 @@ export function Records({ path, request, guard }: { path: string; request: Reque
       {encounter.status === "COMPLETED" && <p className="muted">
         La atención concluyó. Los nuevos aportes conservan su fecha de registro y siguen su propio proceso de revisión.
       </p>}
-      {!onlyReview && <form className="clinical-new" {...editor("new", async form => {
-        const draftId = draftIds.current.get(encounter.id) ?? crypto.randomUUID();
-        draftIds.current.set(encounter.id, draftId);
-        const narrative = String(form.get("narrative")).trim();
-        const saved = await request<Note>(`${path}/encounters/${encounter.id}/notes`, { narrative, draftId });
-        if (saved.narrative !== narrative) {
-          if (saved.version !== 1 || saved.status !== "DRAFT") throw new ApiError("RECORD_VERSION_CHANGED", 409);
-          await request(`${path}/notes/${saved.id}`, { operation: "EDIT", version: saved.version, narrative });
-        }
-        draftIds.current.delete(encounter.id);
-      })}>
-        <label>Nota sintética<textarea name="narrative" required maxLength={8000} rows={3} disabled={busy} /></label>
-        <button disabled={action.busy || busy}>{encounter.status === "OPEN" ? "Crear borrador" : "Registrar borrador posterior"}</button>
-      </form>}
+      {!onlyReview && <NewNoteForm encounterId={encounter.id} status={encounter.status} path={path}
+        request={request} editor={editor} refresh={data.reload} templates={stage.templates ?? []} busy={action.busy || busy} />}
       {encounter.notes.filter(note => !onlyReview || reviewable(note)).map(note => <NoteCard key={`${note.id}-${note.version}`} note={note} stage={stage}
         path={path} request={request} refresh={data.reload} editor={editor} saving={busy} dirty={dirty} />)}
       {!onlyReview && encounter.status === "OPEN" && stage.function === "TREATING_PROFESSIONAL" &&
@@ -102,6 +90,40 @@ export function Records({ path, request, guard }: { path: string; request: Reque
           void action.run(() => request(`${path}/encounters/${encounter.id}/complete`, {}))}>Concluir atención</button>}
     </article>)}
   </div>;
+}
+
+function NewNoteForm({ encounterId, status, path, request, editor, refresh, templates, busy }: {
+  encounterId: string; status: Encounter["status"]; path: string; request: Requester; editor: RecordEditor;
+  templates: NoteTemplate[]; busy: boolean; refresh: () => Promise<void>;
+}) {
+  const draftId = useRef<string | undefined>(undefined);
+  const [selected, setSelected] = useState<NoteTemplate>();
+  const retired = selected && !templates.some(item => item.id === selected.id);
+  return <form className="clinical-new" onReset={() => setSelected(undefined)}
+    {...editor("new", async form => {
+      draftId.current ??= crypto.randomUUID();
+      const content = notePayload(form);
+      let saved: Note;
+      try {
+        saved = await request<Note>(`${path}/encounters/${encounterId}/notes`, { ...content, draftId: draftId.current });
+      } catch (failure) {
+        if (content.templateId && failure instanceof ApiError && failure.status === 404) {
+          // A rejected create did not consume this draft. Recheck access
+          // and the current catalog before offering another format.
+          draftId.current = undefined;
+          await refresh();
+        }
+        throw failure;
+      }
+      if (differs(saved, content)) {
+        if (saved.version !== 1 || saved.status !== "DRAFT") throw new ApiError("RECORD_VERSION_CHANGED", 409);
+        await request(`${path}/notes/${saved.id}`, { operation: "EDIT", version: saved.version, ...content });
+      }
+      draftId.current = undefined;
+    })}>
+    <NoteFields templates={templates} selected={selected} select={setSelected} disabled={busy} />
+    <button disabled={busy || retired}>{status === "OPEN" ? "Crear borrador" : "Registrar borrador posterior"}</button>
+  </form>;
 }
 
 function canReview(stage: ClinicalRecord, note: Note) {
@@ -130,17 +152,20 @@ function NoteCard({ note, stage, path, request, refresh, editor, saving, dirty }
     </p>
     {note.validatedAt && <p>Validación interna el {dateLabel(note.validatedAt)}. El texto original queda cerrado.</p>}
     {note.status === "IN_REVIEW" && own && <p role="status">Enviada a revisión. La edición se habilita si la devuelven.</p>}
-    {mutable ? <form {...editor("edit", form => change("EDIT", { narrative: form.get("narrative") }))}>
-      <label>Contenido del borrador<textarea name="narrative" defaultValue={note.narrative} maxLength={8000} required rows={3} disabled={busy} /></label>
+    {mutable ? <form {...editor("edit", form => change("EDIT", notePayload(form, note.templateId)))}>
+      <NoteFields note={note} disabled={busy} />
       <button disabled={busy}>Guardar borrador</button>
     </form> : <p className="clinical-text">{note.narrative}</p>}
     {!!note.reviews.length && <h6>Historial de revisión</h6>}
     {note.reviews.map(entry => <p key={entry.id}>{noteStates[entry.transition]} · {dateLabel(entry.createdAt)}{entry.remarks && ` · ${entry.remarks}`}</p>)}
     {note.status === "RETURNED" && mutable &&
       <p className="clinical-callout">Revise la observación y guarde el borrador antes de enviarlo otra vez.</p>}
+    {(mutable || review) && !complete(note) && <p role="status">Faltan apartados obligatorios · {
+      note.template?.fields.filter((field, i) => field.required && !note.answers?.[i]?.trim()).map(field => field.label).join(", ")
+    }. Complete y guarde la nota o devuélvala para su corrección.</p>}
     <div className="clinical-actions">
-      {mutable && <button type="button" className="secondary" disabled={busy || dirty} onClick={() => void action.run(() => change("SUBMIT"))}>Enviar a revisión</button>}
-      {canValidate && <button type="button" disabled={busy || dirty} onClick={() => void action.run(() => change("VALIDATE"))}>Validar nota</button>}
+      {mutable && <button type="button" className="secondary" disabled={busy || dirty || !complete(note)} onClick={() => void action.run(() => change("SUBMIT"))}>Enviar a revisión</button>}
+      {canValidate && <button type="button" disabled={busy || dirty || !complete(note)} onClick={() => void action.run(() => change("VALIDATE"))}>Validar nota</button>}
     </div>
     {review && <p className="muted">Revise la versión {note.version} antes de decidir. Para devolverla, explique el cambio solicitado.</p>}
     {review && <form {...editor("return", form => change("RETURN", { remarks: form.get("remarks") }))}>

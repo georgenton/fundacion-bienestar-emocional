@@ -46,9 +46,9 @@ async function call(page, route, data, status = data ? 201 : 200) {
   return status === 200 || status === 201 ? response.json() : null;
 }
 
-async function submit(page, name, endpoint) {
+async function submit(page, name, endpoint, scope = page) {
   const result = page.waitForResponse(response => response.url() === `${api}/api/${endpoint}` && response.request().method() === "POST");
-  await button(page, name).click();
+  await button(scope, name).click();
   const response = await result;
   assert.equal(response.status(), 201, phase);
   return response.json();
@@ -303,6 +303,204 @@ try {
   await intern.getByRole("alert").filter({ hasText: /Acceso interrumpido/ }).waitFor();
   assert.equal(await intern.locator(".clinical-content, .clinical-text, textarea").count(), 0);
   await call(professional, path);
+  // A template grant does not grant access to patient notes.
+  phase = "plantillas sintéticas del centro";
+  const endpoint = "clinical/note-templates";
+  const formsUrl = `${api}/api/${endpoint}`;
+  await call(professional, endpoint, undefined, 403);
+  await call(intern, endpoint, undefined, 403);
+  await button(coordinator, "Plantillas de notas").click();
+  await button(coordinator, "Nueva plantilla").click();
+  const trialName = "Seguimiento sintético " + mark;
+  await label(coordinator, "Nombre de la plantilla").fill(trialName);
+  await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo ficticio");
+  await coordinator.getByLabel("Obligatorio al enviar").first().check();
+  await button(coordinator, "Añadir apartado").click();
+  await coordinator.getByLabel("Etiqueta del apartado").last().fill("Revisión de ensayo");
+  await coordinator.getByLabel("Tipo de respuesta").last().selectOption("select");
+  await label(coordinator, "Opciones, una por línea").fill("Inicial\nPosterior");
+  await button(coordinator, "Vista previa").click();
+  await coordinator.getByRole("dialog").locator("p").filter({ hasText: trialName + " · v1" }).waitFor();
+  await button(coordinator, "Cerrar vista previa").click();
+  await button(coordinator, "Casos").click();
+  await button(coordinator, "Seguir editando").click();
+  assert.equal(await label(coordinator, "Nombre de la plantilla").inputValue(), trialName);
+  await coordinator.getByLabel("Etiqueta del apartado").first().focus();
+  await coordinator.keyboard.press("Tab");
+  assert(await coordinator.getByLabel("Tipo de respuesta").first().evaluate(node => node === document.activeElement));
+  await clinicalView(coordinator, "constructor", ".form-builder", true);
+
+  let release;
+  let firstSent;
+  const sending = new Promise(resolve => { firstSent = resolve; });
+  const responseGate = new Promise(resolve => { release = resolve; });
+  let writes = 0;
+  let refreshes = 0;
+  await coordinator.route(formsUrl, async route => {
+    if (route.request().method() === "POST") {
+      writes++;
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      if (writes === 1) {
+        firstSent();
+        await responseGate;
+        return route.abort("failed");
+      }
+      return route.fulfill({ response });
+    }
+    refreshes++;
+    if (refreshes === 1) return route.fulfill({ status: 503 });
+    if (refreshes === 2) return route.fulfill({ json: [] });
+    return route.continue();
+  });
+  await button(coordinator, "Guardar plantilla").click();
+  await sending;
+  try {
+    await button(coordinator, "Casos").click();
+    assert.equal(await label(coordinator, "Nombre de la plantilla").inputValue(), trialName);
+    assert(await button(coordinator, "Guardar plantilla").isDisabled());
+  } finally {
+    release();
+  }
+  await button(coordinator, "Recuperar operación").click();
+  await button(coordinator, "Reintentar lectura").click();
+  await button(coordinator, "Reintentar lectura").click();
+  // Integration tests can leave other drafts, published families and retired versions in this center.
+  const versionCard = version => coordinator.locator("article.record").filter({
+    has: heading(coordinator, `${trialName} · v${version}`),
+  });
+  const firstVersion = versionCard(1);
+  await button(firstVersion, "Publicar versión").waitFor();
+  assert.equal(writes, 2);
+  assert.equal((await call(coordinator, endpoint)).filter(row => row.name === trialName).length, 1);
+  await coordinator.unroute(formsUrl);
+  await button(firstVersion, "Publicar versión").click();
+  await submit(coordinator, "Confirmar publicación", endpoint);
+  await coordinator.getByText("Versión publicada para nuevas notas.", { exact: true }).waitFor();
+  await button(professional, "Documentos").click();
+  await button(professional, "Atenciones y notas").click();
+  await label(professional, "Formato de la nota").selectOption({ label: trialName + " · v1" });
+  await label(professional, "Revisión de ensayo").selectOption("Inicial");
+  const structured = await submit(professional, "Registrar borrador posterior", `${path}/encounters/${encounter.id}/notes`);
+  const structuredCard = professional.locator(".clinical-note").filter({ hasText: trialName });
+  await structuredCard.getByText(/Faltan apartados obligatorios/).waitFor();
+  assert(await button(structuredCard, "Validar nota").isDisabled());
+  await call(professional, `${path}/notes/${structured.id}`, { operation: "VALIDATE", version: 1 }, 400);
+  await label(professional, "Acuerdo ficticio").fill("Seguimiento de ensayo.");
+  await submit(professional, "Guardar borrador", `${path}/notes/${structured.id}`, structuredCard);
+  await structuredCard.getByText("Revisión 2", { exact: true }).waitFor();
+  await submit(professional, "Validar nota", `${path}/notes/${structured.id}`, structuredCard);
+  await professional.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
+  phase = "edición de dos borradores por atención";
+  // Use two encounters of the same case. Locate each editor by its stable
+  // encounter, even when a reload changes the order or inserts a saved note.
+  const nextHold = await call(reception, "agenda/appointments/hold", {
+    caseId: care.id, professionalId: proId, startsAt: `${day}T15:00:00-05:00`, requestId: randomUUID(),
+  });
+  await call(reception, `agenda/appointments/${nextHold.id}/confirm`, { version: nextHold.version, requestId: randomUUID() });
+  const nextEncounter = await call(professional, `${path}/encounters`, { appointmentId: nextHold.id });
+  await button(professional, "Documentos").click();
+  await button(professional, "Atenciones y notas").click();
+  const draftForm = id => professional.locator(`.clinical-encounter[data-encounter="${id}"] form.clinical-new`);
+  const first = draftForm(encounter.id);
+  const second = draftForm(nextEncounter.id);
+  const fillV1 = async (form, text, choice) => {
+    await label(form, "Formato de la nota").selectOption({ label: trialName + " · v1" });
+    await label(form, "Acuerdo ficticio").fill(text);
+    await label(form, "Revisión de ensayo").selectOption(choice);
+  };
+  const createFirst = `${path}/encounters/${encounter.id}/notes`;
+  const createSecond = `${path}/encounters/${nextEncounter.id}/notes`;
+  const writesByEncounter = [];
+  professional.on("request", request => {
+    if (request.method() !== "POST") return;
+    for (const url of [createFirst, createSecond]) {
+      if (request.url() === `${api}/api/${url}`) writesByEncounter.push(url);
+    }
+  });
+
+  await fillV1(first, "Primera respuesta ficticia", "Inicial");
+  await fillV1(second, "Segunda respuesta ficticia", "Posterior");
+  await button(professional, "Documentos").click();
+  await button(professional, "Seguir escribiendo").click();
+  const firstNote = await submit(professional, "Registrar borrador posterior", createFirst, first);
+  await first.getByLabel("Nota sintética").waitFor();
+  assert.deepEqual(writesByEncounter, [createFirst]);
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Segunda respuesta ficticia");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
+  const secondNote = await submit(professional, "Crear borrador", createSecond, second);
+  await second.getByLabel("Nota sintética").waitFor();
+  const reread = await call(professional, path);
+  const savedIn = (id, note) => reread.encounters.find(item => item.id === id).notes.find(row => row.id === note.id);
+  assert.deepEqual(savedIn(encounter.id, firstNote).answers, ["Primera respuesta ficticia", "Inicial"]);
+  assert.deepEqual(savedIn(nextEncounter.id, secondNote).answers, ["Segunda respuesta ficticia", "Posterior"]);
+  assert.deepEqual(writesByEncounter, [createFirst, createSecond]);
+
+  await fillV1(first, "Escritura confirmada ficticia", "Inicial");
+  await fillV1(second, "Otra nota pendiente de ensayo", "Posterior");
+  await professional.route(recordUrl, route => route.fulfill({ status: 503 }), { times: 1 });
+  await submit(professional, "Registrar borrador posterior", createFirst, first);
+  await button(professional, "Reintentar lectura del expediente").click();
+  await first.getByLabel("Nota sintética").waitFor();
+  assert.deepEqual(writesByEncounter, [createFirst, createSecond, createFirst]);
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Otra nota pendiente de ensayo");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
+  const beforeChange = await call(professional, path);
+  await button(firstVersion, "Nueva versión").click();
+  await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo revisado");
+  await submit(coordinator, "Guardar plantilla", endpoint);
+  await button(versionCard(2), "Publicar versión").click();
+  await submit(coordinator, "Confirmar publicación", endpoint);
+  await firstVersion.getByText("Retirada", { exact: true }).waitFor();
+  await versionCard(2).getByText("Publicada", { exact: true }).waitFor();
+  const afterChange = await call(professional, path);
+  assert.deepEqual(afterChange.encounters, beforeChange.encounters);
+  assert.equal(afterChange.templates.find(row => row.name === trialName).version, 2);
+  phase = "publicación con un borrador anterior pendiente";
+  // Publish from the coordinator session while this professional is writing
+  // v1. A rejected create and an unrelated EDIT must both preserve local v1.
+  const oldDraft = professional.locator(".clinical-note").filter({ has: professional.locator('input[value="Primera respuesta ficticia"]') });
+  const staleResponse = professional.waitForResponse(r => r.url() === `${api}/api/${createSecond}` && r.request().method() === "POST");
+  await button(second, "Crear borrador").click();
+  assert.equal((await staleResponse).status(), 404);
+  const warning = second.getByRole("alert").filter({ hasText: /ya no admite notas nuevas/ });
+  await warning.waitFor();
+  assert(await button(second, "Crear borrador").isDisabled());
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Otra nota pendiente de ensayo");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
+
+  await label(first, "Formato de la nota").selectOption({ label: trialName + " · v2" });
+  await label(first, "Acuerdo revisado").fill("Contenido ficticio de la primera atención.");
+  await label(oldDraft, "Acuerdo ficticio").fill("Edición sobre el formato publicado original.");
+  const updated = await submit(professional, "Guardar borrador", `${path}/notes/${firstNote.id}`, oldDraft);
+  assert.equal(updated.templateId, firstNote.templateId);
+  await professional.locator('.clinical-note input[value="Edición sobre el formato publicado original."]').waitFor();
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Otra nota pendiente de ensayo");
+  assert.equal(await label(first, "Acuerdo revisado").inputValue(), "Contenido ficticio de la primera atención.");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
+  await clinicalView(professional, "borrador-retirado", `.clinical-encounter[data-encounter="${nextEncounter.id}"] .clinical-new`, true);
+  const version2 = { label: trialName + " · v2" };
+  professional.once("dialog", dialog => dialog.dismiss());
+  await label(second, "Formato de la nota").selectOption(version2);
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Otra nota pendiente de ensayo");
+  professional.once("dialog", dialog => dialog.accept());
+  await label(second, "Formato de la nota").selectOption(version2);
+  assert.equal(await label(second, "Acuerdo revisado").inputValue(), "");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "");
+  await label(second, "Acuerdo revisado").fill("Otra respuesta de la segunda atención.");
+  const v2 = await submit(professional, "Crear borrador", createSecond, second);
+  await label(second, "Nota sintética").waitFor();
+  assert.equal(await label(first, "Acuerdo revisado").inputValue(), "Contenido ficticio de la primera atención.");
+  const finalRecord = await call(professional, path);
+  const inSecond = finalRecord.encounters.find(item => item.id === nextEncounter.id).notes;
+  assert.equal(inSecond.length, 2);
+  assert.deepEqual(inSecond.find(row => row.id === v2.id).answers, ["Otra respuesta de la segunda atención.", ""]);
+  assert.equal(inSecond.find(row => row.id === v2.id).template.version, 2);
+  assert.deepEqual(inSecond.find(row => row.id === secondNote.id).answers, ["Segunda respuesta ficticia", "Posterior"]);
+  assert.equal(inSecond.find(row => row.id === secondNote.id).template.version, 1);
+  assert.deepEqual(writesByEncounter, [createFirst, createSecond, createFirst, createSecond, createSecond]);
+  await professional.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
+  await clinicalView(professional, "historia-versionada", ".clinical-content");
   console.log("Chromium escritorio y viewport móvil: consentimiento anterior retirable, expediente, supervisión, descarga privada y cierre con documentación pendiente verificados.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);

@@ -43,6 +43,7 @@ const capabilityDefinitions = [
   [capabilities.patientInvite, "Invitar a una persona registrada con rol paciente"],
   [capabilities.agendaManage, "Capacidad administrativa de agenda"],
   [capabilities.agendaConfigure, "Configuración sintética de agenda"],
+  [capabilities.trialNotePublish, "Diseñar y publicar plantillas de notas en el ensayo sintético"],
   [capabilities.clinicalCoordinate, "Otorgar alcance clínico por caso"],
   [capabilities.practiceCoordinate, "Coordinar prácticas sintéticas"],
 ] as const;
@@ -56,7 +57,7 @@ const roleCapabilities: Record<string, string[]> = {
   FINANCE: [capabilities.financeRegister, capabilities.financeVerify, capabilities.financeApprove, capabilities.financeExecute],
   OPERATIONS_ADMIN: [capabilities.financeGrant, "case:list:all", "account:disable", "account:invite", "audit:read", ...blockTwoCapabilities],
   RECEPTION: [capabilities.financeRegister, "case:list:all", "case:overview:read", ...blockTwoCapabilities],
-  CLINICAL_COORDINATOR: [capabilities.clinicalCoordinate, capabilities.practiceCoordinate, capabilities.caseListAll, capabilities.caseOverviewRead],
+  CLINICAL_COORDINATOR: [capabilities.trialNotePublish, capabilities.clinicalCoordinate, capabilities.practiceCoordinate, capabilities.caseListAll, capabilities.caseOverviewRead],
   PROFESSIONAL: [],
   SUPERVISOR: [],
   INTERN: [],

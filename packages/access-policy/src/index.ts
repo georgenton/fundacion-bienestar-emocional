@@ -34,6 +34,7 @@ export const capabilities = {
   patientInvite: "patient:invite",
   agendaManage: "agenda:manage",
   agendaConfigure: "agenda:configure",
+  trialNotePublish: "trial:note-template:publish",
   clinicalCoordinate: "case:clinical:coordinate",
   financeRegister: "finance:register",
   financeVerify: "finance:verify",
@@ -64,7 +65,7 @@ export async function assertCenterRuntime() {
         'Person', 'CareCase', 'ServiceDefinition', 'ConsentTemplate', 'Practice', 'AccountInvitation',
         'AuditEvent', 'MoneyReceipt', 'Settlement', 'FinanceCommand', 'AgendaRequest', 'ProfessionalHours',
         'ProfessionalAbsence', 'ReminderPreference', 'CaseParticipant', 'AccountRole', 'ServiceProfessional',
-        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote',
+        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote', 'NoteTemplate',
         'NoteReview', 'ClinicalAddendum', 'PracticeChange', 'PracticeActivity', 'AttachmentShare',
         'InformationRequest', 'Obligation', 'PaymentApplication', 'SolidarityAward', 'PaymentRefund',
         'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment', 'CenterCopilot', 'CenterCatalog', 'BookingInquiry', 'BookingReview', 'TrialPayment'

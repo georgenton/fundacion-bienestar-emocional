@@ -99,6 +99,7 @@ const errors: Record<string, string> = {
   REQUEST_ID_CONFLICT: "El identificador de la solicitud corresponde a otra operación.",
   INVITATION_DELIVERY_NOT_CONFIGURED: "El buzón sintético de entrega no está habilitado.",
   RECORD_NOT_AVAILABLE: "Este registro no está disponible para su sesión.",
+  TEMPLATE_REQUIRED_FIELDS: "Complete los apartados obligatorios de esta versión y guarde el borrador.",
   RECORD_VERSION_CHANGED: "El registro cambió. Vuelva a abrirlo y compruebe la última versión.",
   LOCAL_DRAFT_CHANGED: "Se guardó la versión enviada. Revise los cambios posteriores en el editor antes de salir.",
   CONSENT_CONFIRMATION_REQUIRED: "Confirme el texto de prueba para registrar la evidencia.",

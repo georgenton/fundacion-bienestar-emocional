@@ -15,6 +15,18 @@ export function useCaseAccess(request: Requester, path: string, resource = path)
     } catch (failure) {
       if (!signal?.aborted && failure instanceof ApiError && [401, 403, 404].includes(failure.status)
         && (route === path || route.startsWith(path + "/") || route.startsWith("clinical/files/"))) {
+        // Creation can return the same 404 for a retired format or lost access.
+        // Keep the editor only if the server still grants a fresh case read.
+        if (failure.status === 404 && data && "templateId" in data && data.templateId
+          && route.startsWith(path + "/encounters/") && route.endsWith("/notes")) {
+          try {
+            await request(path, undefined, signal);
+          } catch (readError) {
+            if (!signal?.aborted) setDenied(path);
+            throw readError;
+          }
+          throw failure;
+        }
         setDenied(path);
       }
       throw failure;
@@ -44,13 +56,14 @@ export function useResource<T>(request: Requester, path: string, revision = 0) {
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (verify?: (result: T) => void) => {
     active.current?.abort();
     const signal = new AbortController();
     active.current = signal;
     try {
       const result = await request<T>(path, undefined, signal.signal);
       signal.signal.throwIfAborted();
+      verify?.(result);
       setValue(result);
       setError("");
     } catch (failure) {

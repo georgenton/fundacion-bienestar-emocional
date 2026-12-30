@@ -104,6 +104,7 @@ export function useRecordEdits(guard: RefObject<Navigate | null>, refresh: () =>
   const editor: RecordEditor = (kind, save) => ({
     onChange({ currentTarget: form }) {
       const altered = Array.from(form.elements).some(field =>
+        field instanceof HTMLSelectElement ? field.value !== (Array.from(field.options).find(item => item.defaultSelected)?.value ?? "") :
         (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value !== field.defaultValue);
       if (altered) changed.current.set(form, { form, kind, save });
       else changed.current.delete(form);

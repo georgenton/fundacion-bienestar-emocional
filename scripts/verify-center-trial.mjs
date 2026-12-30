@@ -182,7 +182,7 @@ try {
   await membership(actors.clinicalPatient, withoutFactor.id, ["PROFESSIONAL"]);
   const secondPatient = await prisma.person.create({ data: { centerId: horizon, displayName: "Paciente sin citas en Horizonte" } });
   await membership(actors.patient, secondPatient.id, ["PATIENT"]);
-  for (const [actor, role] of [[reception, "RECEPTION"], [finance, "FINANCE"], [actors.operationsAdmin, "OPERATIONS_ADMIN"]]) {
+  for (const [actor, role] of [[reception, "RECEPTION"], [finance, "FINANCE"], [actors.clinicalCoordinator, "CLINICAL_COORDINATOR"], [actors.operationsAdmin, "OPERATIONS_ADMIN"]]) {
     const person = await prisma.person.create({ data: { centerId: horizon, displayName: `Horizonte · ${role} ficticio` } });
     await membership(actor, person.id, [role]);
   }
@@ -607,6 +607,51 @@ try {
     assert.equal(await call(clinician, site.centerId, `clinical/files/${site.document.id}`), doc.toString());
     assert.equal((await call(clinician, site.centerId, `cases/${site.care.id}/export`)).caseId, site.care.id);
   }
+  // The same coordinator has a trial grant in both centers. Scope comes from
+  // the session, and a request from the other tab cannot move its draft here.
+  const author = await login(actors.clinicalCoordinator, f.name);
+  const forms = "clinical/note-templates";
+  const command = { id: randomUUID(), centerId: foundation, requestId: randomUUID(), revision: 0, operation: "SAVE",
+    name: "Apertura de ensayo", fields: [{ label: "Resumen ficticio", kind: "short", required: true }] };
+  await call(author, foundation, forms, command);
+  await call(author, horizon, forms, command, 404);
+  await call(author, horizon, forms, { ...command, centerId: horizon, revision: 1 }, 404);
+  const publish = { ...command, revision: 1, operation: "PUBLISH", requestId: randomUUID() };
+  await call(author, horizon, forms, { ...publish, centerId: horizon }, 404);
+  await call(author, foundation, forms, publish);
+  assert.deepEqual(await call(author, horizon, forms), []);
+  await call(author, horizon, forms, { ...command, id: randomUUID(), sourceId: command.id, centerId: horizon }, 404);
+  await call(author, foundation, `clinical/cases/${a.care.id}`, undefined, 404);
+  await call(admin, foundation, forms, undefined, 403);
+  const recordFor = site => call(clinician, site.centerId, `clinical/cases/${site.care.id}`);
+  assert.deepEqual((await recordFor(a)).templates.map(v => v.id), [command.id]);
+  assert.deepEqual((await recordFor(b)).templates, []);
+  const assignment = await prisma.encounter.create({ data: {
+    caseId: b.care.id, appointmentId: b.booking.id, professionalId: shared.accountId, occurredAt: new Date(b.booking.startsAt),
+  } });
+  await call(clinician, horizon, `clinical/cases/${b.care.id}/encounters/${assignment.id}/notes`, {
+    templateId: command.id, answers: ["Respuesta de ensayo de otro centro"],
+  }, 404);
+  assert.equal(await prisma.clinicalNote.count({ where: { encounterId: assignment.id } }), 0);
+  await button(author, "Plantillas de notas").click();
+  await button(author, "Nueva versión").click();
+  const nameInput = author.getByLabel("Nombre de la plantilla");
+  await nameInput.fill("Borrador local de Fundación");
+  await select(author, horizon);
+  await button(author, "Seguir editando").click();
+  assert.equal(await nameInput.inputValue(), "Borrador local de Fundación");
+  assert.equal(await author.getByLabel("Centro de trabajo", { exact: true }).inputValue(), foundation);
+  await select(author, horizon);
+  await button(author, "Guardar y continuar").click();
+  await author.getByLabel("Centro de trabajo", { exact: true }).waitFor();
+  await author.waitForFunction(id => document.getElementById("workspace-center")?.value === id, horizon);
+  await button(author, "Plantillas de notas").click();
+  await author.getByText("Aún no hay plantillas en este centro.").waitFor();
+  const localTemplate = (await call(author, foundation, forms)).find(row => row.version === 2);
+  assert.equal(localTemplate.name, "Borrador local de Fundación");
+  assert.equal(localTemplate.publishedAt, null);
+  await call(author, foundation, forms, { ...publish, operation: "RETIRE", revision: 2, requestId: randomUUID() });
+  await author.context().close();
   assert.notEqual(a.receipt.id, b.receipt.id);
   for (const [site, other] of [[a, b], [b, a]]) {
     const ledger = await call(accounting, site.centerId, "economy");

@@ -8,6 +8,7 @@ import { Agenda } from "./agenda";
 import { CatalogPane } from "./catalog";
 import type { Requester } from "./common";
 import { People } from "./people";
+import { Templates } from "./clinical/templates";
 import { ClinicalWorkspace } from "./clinical/workspace";
 import { Practices } from "./clinical/practices";
 
@@ -23,7 +24,7 @@ import { CenterTeam } from "./team";
 import { centerMark } from "./appearance";
 import { CopilotSettings } from "./copilot-settings";
 
-type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "profile" | "representative" | "directory" | "clinical" | "practices" | "economy" | "reminders" | "team";
+type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "profile" | "representative" | "directory" | "clinical" | "templates" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { published: false, services: [], professionals: [], timezone: "America/Guayaquil" };
@@ -167,6 +168,7 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     ...(canSeePeople ? [["people", "Personas"]] as [Pane, string][] : []),
     ["cases", "Casos"],
     ...(canSeeAgenda ? [["agenda", "Agenda"]] as [Pane, string][] : []),
+    ...(scope.capabilities.includes("trial:note-template:publish") ? [["templates", "Plantillas de notas"]] as [Pane, string][] : []),
     ...(clinical ? [["clinical", scope.roleCodes.includes("PATIENT") ? "Consentimientos y documentos" : "Expediente"]] as [Pane, string][] : []),
     ...(practices ? [["practices", "Prácticas y horas"]] as [Pane, string][] : []),
     ...(economy ? [["economy", "Economía"]] as [Pane, string][] : []),
@@ -190,6 +192,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
           void selectPane("catalog");
           requestAnimationFrame(() => document.getElementById(id)?.focus());
         })} ledger={!!economy} initialCase={initialCase} cases={cases} /> : null}
+      {pane === "templates" && scope.capabilities.includes("trial:note-template:publish") &&
+        <Templates key={center.id} centerId={center.id} request={request} guard={guard} />}
       {pane === "clinical" && clinical ? <ClinicalWorkspace cases={cases} roles={scope.roleCodes} coordinator={coordinator} request={request} guard={guard} /> : null}
       {pane === "practices" && practices ? <Practices request={request} coordinator={coordinator} /> : null}
       {pane === "economy" && economy ? <EconomyPane request={request} capabilities={scope.capabilities} patient={patient} /> : null}

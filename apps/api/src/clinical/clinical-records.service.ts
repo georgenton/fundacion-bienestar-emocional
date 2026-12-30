@@ -1,12 +1,13 @@
 import { Injectable } from "@nestjs/common";
 import { caseActions, currentConsent, localName, localPerson, type ActorContext } from "@fbe/access-policy";
 import { type ClinicalNote, type Prisma } from "@fbe/database";
-import { choice, integer, object, text, uuid } from "../operations/input.js";
+import { choice, invalid, integer, object, text, uuid } from "../operations/input.js";
 import { audit, audited, clinicalTransaction, conflict, requireAssignment, unavailable } from "./clinical-access.js";
 import { casePatient } from "./consents.service.js";
+import { noteContent, requireComplete, templateProjection } from "./note-templates.service.js";
 
 const templateVersion = "FBE-NOTA-SINTETICA-v1";
-const noteDetails = { reviews: { orderBy: { version: "asc" } }, addenda: { orderBy: { createdAt: "asc" } } } as const;
+const noteDetails = { template: { select: templateProjection }, reviews: { orderBy: { version: "asc" } }, addenda: { orderBy: { createdAt: "asc" } } } as const;
 
 function reviewerWhere(actor: ActorContext): Prisma.ClinicalNoteWhereInput {
   return { status: "IN_REVIEW", OR: [
@@ -71,7 +72,11 @@ export class ClinicalRecordsService {
         };
       });
       await audit(db, actor, "RECORD_READ", "CareCase", caseId);
-      return { encounters: records, appointments, function: assignment.function, actorId: actor.accountId };
+      const templates = await db.noteTemplate.findMany({
+        where: { centerId: actor.centerId, publishedAt: { not: null }, retiredAt: null },
+        select: templateProjection, orderBy: { name: "asc" },
+      });
+      return { templates, encounters: records, appointments, function: assignment.function, actorId: actor.accountId };
     }));
   }
 
@@ -98,7 +103,7 @@ export class ClinicalRecordsService {
 
   note(actor: ActorContext, caseId: string, encounterId: string, body: unknown) {
     const input = object(body);
-    const narrative = text(input.narrative, 1, 8000);
+    const templateId = input.templateId === undefined ? null : uuid(input.templateId);
     const draftId = input.draftId === undefined ? undefined : uuid(input.draftId);
     return audited(actor, "NOTE_CREATE", "Encounter", encounterId, () => clinicalTransaction(async (db, now) => {
       const assignment = await requireAssignment(db, actor, caseId, caseActions.noteWrite, now);
@@ -107,17 +112,27 @@ export class ClinicalRecordsService {
       } });
       if (!encounter) unavailable();
       if (draftId) {
-        const existing = await db.clinicalNote.findUnique({ where: { id: draftId } });
+        const existing = await db.clinicalNote.findUnique({ where: { id: draftId }, include: { template: { select: templateProjection } } });
         if (existing) {
           if (existing.encounterId !== encounterId || existing.authorId !== actor.accountId ||
               existing.assignmentId !== assignment.id) unavailable();
+          if (existing.templateId !== templateId) conflict("RECORD_VERSION_CHANGED");
           return existing;
         }
       }
+      const template = templateId ? await db.noteTemplate.findFirst({ where: {
+        id: templateId, centerId: actor.centerId, publishedAt: { not: null }, retiredAt: null,
+      } }) : null;
+      if (templateId && !template) unavailable();
+      if (!template && input.answers !== undefined) invalid();
+      const content = template ? {
+        ...noteContent(template, input.answers, false), templateId: template.id,
+        templateVersion: template.name + " · v" + template.version,
+      } : { narrative: text(input.narrative, 1, 8000), templateVersion };
       const note = await db.clinicalNote.create({ data: {
-        ...(draftId ? { id: draftId } : {}), encounterId, narrative, occurredAt: encounter.occurredAt, authorId: actor.accountId,
-        assignmentId: assignment.id, authorFunction: assignment.function, practiceId: assignment.practiceId, templateVersion,
-      } });
+        ...(draftId ? { id: draftId } : {}), encounterId, ...content, occurredAt: encounter.occurredAt, authorId: actor.accountId,
+        assignmentId: assignment.id, authorFunction: assignment.function, practiceId: assignment.practiceId,
+      }, include: { template: { select: templateProjection } } });
       await audit(db, actor, "NOTE_CREATE", "ClinicalNote", note.id);
       return note;
     }));
@@ -142,10 +157,9 @@ export class ClinicalRecordsService {
     const input = object(body);
     const operation = choice(input.operation, ["EDIT", "SUBMIT", "RETURN", "VALIDATE"] as const);
     const version = integer(input.version, 1, 2_147_483_646);
-    const narrative = operation === "EDIT" ? text(input.narrative, 1, 8000) : undefined;
     const remarks = operation === "RETURN" ? text(input.remarks, 3, 1200) : null;
     return audited(actor, `NOTE_${operation}`, "ClinicalNote", id, () => clinicalTransaction(async (db, now) => {
-      const note = await db.clinicalNote.findFirst({ where: { id, encounter: { caseId, careCase: { status: "OPEN" } } } });
+      const note = await db.clinicalNote.findFirst({ where: { id, encounter: { caseId, careCase: { status: "OPEN" } } }, include: { template: { select: templateProjection } } });
       if (!note) unavailable();
       if (operation === "EDIT" || operation === "SUBMIT") {
         await requireAssignment(db, actor, caseId, operation === "EDIT" ? caseActions.noteWrite : caseActions.noteSubmit,
@@ -159,10 +173,18 @@ export class ClinicalRecordsService {
       if (note.version !== version) conflict("RECORD_VERSION_CHANGED");
       if (operation === "RETURN" ? note.status !== "IN_REVIEW" :
         operation !== "VALIDATE" && note.status !== "DRAFT" && note.status !== "RETURNED") conflict("NOTE_STATE_INVALID");
+      if (input.templateId !== undefined && input.templateId !== note.templateId) conflict("RECORD_VERSION_CHANGED");
+      if (operation !== "EDIT" && input.answers !== undefined) invalid();
+      if (operation === "SUBMIT" || operation === "VALIDATE") requireComplete(note);
       const transitions = { EDIT: note.status, SUBMIT: "IN_REVIEW", RETURN: "RETURNED", VALIDATE: "VALIDATED" } as const;
       const status = transitions[operation];
-      const saved = await db.clinicalNote.update({ where: { id, version },
-        data: { ...(narrative === undefined ? {} : { narrative }), status, version: { increment: 1 },
+      let edit = {};
+      if (operation === "EDIT") {
+        if (!note.template && input.answers !== undefined) invalid();
+        edit = note.template ? noteContent(note.template, input.answers, false) : { narrative: text(input.narrative, 1, 8000) };
+      }
+      const saved = await db.clinicalNote.update({ where: { id, version }, include: { template: { select: templateProjection } },
+        data: { ...edit, status, version: { increment: 1 },
           ...(status === "VALIDATED" ? { validatorId: actor.accountId, validatedAt: now } : {}) },
       });
       if (operation !== "EDIT") await db.noteReview.create({

@@ -135,6 +135,7 @@ enum CenterMembershipStatus {
 
 model Center {
   trialOnly Boolean @default(false)
+  noteTemplates NoteTemplate[]
   id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   slug        String       @unique
   name        String
@@ -693,6 +694,25 @@ enum ClinicalNoteStatus {
   VALIDATED
 }
 
+model NoteTemplate {
+  id          String    @id @db.Uuid
+  centerId    String    @db.Uuid
+  familyId    String    @db.Uuid
+  version     Int
+  revision    Int       @default(1)
+  name        String
+  fields      Json
+  publishedAt DateTime? @db.Timestamptz(3)
+  retiredAt   DateTime? @db.Timestamptz(3)
+  lastRequest String    @db.Uuid
+  fingerprint String
+  center      Center    @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  notes       ClinicalNote[]
+
+  @@unique([centerId, familyId, version])
+  @@index([centerId, publishedAt])
+}
+
 model ClinicalNote {
   id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   encounterId     String             @db.Uuid
@@ -700,6 +720,9 @@ model ClinicalNote {
   practiceId      String?            @db.Uuid
   authorId        String             @db.Uuid
   authorFunction  AssignmentFunction
+  templateId      String?            @db.Uuid
+  template        NoteTemplate?      @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  answers         Json?
   templateVersion String
   occurredAt      DateTime           @db.Timestamptz(3)
   recordedAt      DateTime           @default(now()) @db.Timestamptz(3)
@@ -716,6 +739,7 @@ model ClinicalNote {
   reviews         NoteReview[]
   addenda         ClinicalAddendum[]
 
+  @@index([templateId])
   @@index([encounterId, recordedAt])
   @@index([practiceId, status])
 }

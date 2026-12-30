@@ -3,6 +3,7 @@ import type { AuthenticatedRequest } from "../auth/authenticated-request.js";
 import { SessionGuard } from "../auth/session.guard.js";
 import { uuid } from "../operations/input.js";
 import { ClinicalCoordinationService } from "./clinical-coordination.service.js";
+import { NoteTemplatesService } from "./note-templates.service.js";
 import { ClinicalRecordsService } from "./clinical-records.service.js";
 import { ConsentsService } from "./consents.service.js";
 import { DocumentsService } from "./documents.service.js";
@@ -11,7 +12,7 @@ import { PracticesService } from "./practices.service.js";
 @Controller("api/clinical")
 @UseGuards(SessionGuard)
 export class ClinicalController {
-  constructor(private readonly records: ClinicalRecordsService, private readonly consents: ConsentsService,
+  constructor(private readonly templates: NoteTemplatesService, private readonly records: ClinicalRecordsService, private readonly consents: ConsentsService,
     private readonly coordination: ClinicalCoordinationService, private readonly practices: PracticesService,
     private readonly files: DocumentsService) {}
 
@@ -33,6 +34,16 @@ export class ClinicalController {
   @Post("cases/:caseId/grants/:id/revoke")
   revoke(@Req() req: AuthenticatedRequest, @Param("caseId") caseId: string, @Param("id") id: string) {
     return this.coordination.revoke(req.actor, uuid(caseId), uuid(id));
+  }
+
+  @Get("note-templates")
+  noteTemplates(@Req() req: AuthenticatedRequest) {
+    return this.templates.list(req.actor);
+  }
+
+  @Post("note-templates")
+  changeTemplate(@Req() req: AuthenticatedRequest, @Body() body: unknown) {
+    return this.templates.change(req.actor, body);
   }
 
   @Post("consent-templates")
