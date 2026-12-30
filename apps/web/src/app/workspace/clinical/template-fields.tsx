@@ -32,11 +32,10 @@ export function AnswerFields({ template, values, disabled = false, change }: {
   </div>;
 }
 
-export function NoteFields({ note, templates = [], disabled, resetKey }: {
-  note?: FormNote & { narrative: string }; templates?: NoteTemplate[]; disabled: boolean; resetKey: number;
+export function NoteFields({ note, templates = [], disabled }: {
+  note?: FormNote & { narrative: string }; templates?: NoteTemplate[]; disabled: boolean;
 }) {
-  const [selected, setSelected] = useState({ id: "", resetKey });
-  const id = selected.resetKey === resetKey ? selected.id : "";
+  const [id, setId] = useState("");
   const template = note?.template ?? templates.find(item => item.id === id);
   return <>
     {!note && !!templates.length && <label>Formato de la nota<select name="templateId" disabled={disabled}
@@ -47,7 +46,7 @@ export function NoteFields({ note, templates = [], disabled, resetKey }: {
           const changed = [values.get("narrative"), ...values.getAll("answer")].some(value => String(value ?? "").trim());
           if (changed && !window.confirm("¿Descartar el texto local y usar otro formato?")) return;
         }
-        setSelected({ id: event.target.value, resetKey });
+        setId(event.target.value);
       }}>
       <option value="">Narrativa libre</option>
       {templates.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}

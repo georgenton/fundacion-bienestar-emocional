@@ -391,6 +391,59 @@ try {
   await structuredCard.getByText("Revisión 2", { exact: true }).waitFor();
   await submit(professional, "Validar nota", `${path}/notes/${structured.id}`, structuredCard);
   await structuredCard.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
+  // Use two encounters of the same case. Locate each editor by its stable
+  // encounter, even when a reload changes the order or inserts a saved note.
+  const nextHold = await call(reception, "agenda/appointments/hold", {
+    caseId: care.id, professionalId: proId, startsAt: `${day}T15:00:00-05:00`, requestId: randomUUID(),
+  });
+  await call(reception, `agenda/appointments/${nextHold.id}/confirm`, { version: nextHold.version, requestId: randomUUID() });
+  const nextEncounter = await call(professional, `${path}/encounters`, { appointmentId: nextHold.id });
+  await button(professional, "Documentos").click();
+  await button(professional, "Atenciones y notas").click();
+  const draftForm = id => professional.locator(`.clinical-encounter[data-encounter="${id}"] form.clinical-new`);
+  const first = draftForm(encounter.id);
+  const second = draftForm(nextEncounter.id);
+  const fillV1 = async (form, text, choice) => {
+    await label(form, "Formato de la nota").selectOption({ label: trialName + " · v1" });
+    await label(form, "Acuerdo ficticio").fill(text);
+    await label(form, "Revisión de ensayo").selectOption(choice);
+  };
+  const createFirst = `${path}/encounters/${encounter.id}/notes`;
+  const createSecond = `${path}/encounters/${nextEncounter.id}/notes`;
+  const writesByEncounter = [];
+  professional.on("request", request => {
+    if (request.method() !== "POST") return;
+    for (const url of [createFirst, createSecond]) {
+      if (request.url() === `${api}/api/${url}`) writesByEncounter.push(url);
+    }
+  });
+
+  await fillV1(first, "Primera respuesta ficticia", "Inicial");
+  await fillV1(second, "Segunda respuesta ficticia", "Posterior");
+  await button(professional, "Documentos").click();
+  await button(professional, "Seguir escribiendo").click();
+  const firstNote = await submit(professional, "Registrar borrador posterior", createFirst, first);
+  await first.getByLabel("Nota sintética").waitFor();
+  assert.deepEqual(writesByEncounter, [createFirst]);
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Segunda respuesta ficticia");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
+  const secondNote = await submit(professional, "Crear borrador", createSecond, second);
+  await second.getByLabel("Nota sintética").waitFor();
+  const reread = await call(professional, path);
+  const savedIn = (id, note) => reread.encounters.find(item => item.id === id).notes.find(row => row.id === note.id);
+  assert.deepEqual(savedIn(encounter.id, firstNote).answers, ["Primera respuesta ficticia", "Inicial"]);
+  assert.deepEqual(savedIn(nextEncounter.id, secondNote).answers, ["Segunda respuesta ficticia", "Posterior"]);
+  assert.deepEqual(writesByEncounter, [createFirst, createSecond]);
+
+  await fillV1(first, "Escritura confirmada ficticia", "Inicial");
+  await fillV1(second, "Otra nota pendiente de ensayo", "Posterior");
+  await professional.route(recordUrl, route => route.fulfill({ status: 503 }), { times: 1 });
+  await submit(professional, "Registrar borrador posterior", createFirst, first);
+  await button(professional, "Reintentar lectura del expediente").click();
+  await first.getByLabel("Nota sintética").waitFor();
+  assert.deepEqual(writesByEncounter, [createFirst, createSecond, createFirst]);
+  assert.equal(await label(second, "Acuerdo ficticio").inputValue(), "Otra nota pendiente de ensayo");
+  assert.equal(await label(second, "Revisión de ensayo").inputValue(), "Posterior");
   const beforeChange = await call(professional, path);
   await button(firstVersion, "Nueva versión").click();
   await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo revisado");
