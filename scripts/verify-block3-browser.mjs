@@ -365,11 +365,16 @@ try {
   await button(coordinator, "Recuperar operación").click();
   await button(coordinator, "Reintentar lectura").click();
   await button(coordinator, "Reintentar lectura").click();
-  await button(coordinator, "Publicar versión").waitFor();
+  // Integration tests can leave other drafts, published families and retired versions in this center.
+  const versionCard = version => coordinator.locator("article.record").filter({
+    has: heading(coordinator, `${trialName} · v${version}`),
+  });
+  const firstVersion = versionCard(1);
+  await button(firstVersion, "Publicar versión").waitFor();
   assert.equal(writes, 2);
   assert.equal((await call(coordinator, endpoint)).filter(row => row.name === trialName).length, 1);
   await coordinator.unroute(formsUrl);
-  await button(coordinator, "Publicar versión").click();
+  await button(firstVersion, "Publicar versión").click();
   await submit(coordinator, "Confirmar publicación", endpoint);
   await coordinator.getByText("Versión publicada para nuevas notas.", { exact: true }).waitFor();
   await button(professional, "Documentos").click();
@@ -387,12 +392,13 @@ try {
   await submit(professional, "Validar nota", `${path}/notes/${structured.id}`, structuredCard);
   await structuredCard.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
   const beforeChange = await call(professional, path);
-  await button(coordinator, "Nueva versión").click();
+  await button(firstVersion, "Nueva versión").click();
   await coordinator.getByLabel("Etiqueta del apartado").first().fill("Acuerdo revisado");
   await submit(coordinator, "Guardar plantilla", endpoint);
-  await button(coordinator, "Publicar versión").click();
+  await button(versionCard(2), "Publicar versión").click();
   await submit(coordinator, "Confirmar publicación", endpoint);
-  await coordinator.getByText("Retirada", { exact: true }).waitFor();
+  await firstVersion.getByText("Retirada", { exact: true }).waitFor();
+  await versionCard(2).getByText("Publicada", { exact: true }).waitFor();
   const afterChange = await call(professional, path);
   assert.deepEqual(afterChange.encounters, beforeChange.encounters);
   assert.equal(afterChange.templates.find(row => row.name === trialName).version, 2);
