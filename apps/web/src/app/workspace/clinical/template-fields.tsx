@@ -1,7 +1,5 @@
 "use client";
 
-import { useState } from "react";
-
 export type Field = { label: string; kind: "short" | "long" | "select"; required: boolean; options: string[] };
 export type NoteTemplate = { id: string; name: string; version: number; fields: Field[] };
 export type FormNote = { template?: NoteTemplate | null; templateId?: string | null; answers?: string[] | null };
@@ -32,25 +30,34 @@ export function AnswerFields({ template, values, disabled = false, change }: {
   </div>;
 }
 
-export function NoteFields({ note, templates = [], disabled }: {
+export function NoteFields({ note, templates = [], disabled, selected, select }: {
   note?: FormNote & { narrative: string }; templates?: NoteTemplate[]; disabled: boolean;
+  selected?: NoteTemplate | undefined; select?: (format?: NoteTemplate) => void;
 }) {
-  const [id, setId] = useState("");
-  const template = note?.template ?? templates.find(item => item.id === id);
+  // A refresh can replace the active catalog. The definition belongs to
+  // this unsaved note until its author explicitly switches formats.
+  const template = note?.template ?? selected;
+  const retired = selected && !templates.some(item => item.id === selected.id);
   return <>
-    {!note && !!templates.length && <label>Formato de la nota<select name="templateId" disabled={disabled}
-      value={id} onChange={event => {
+    {!note && (!!templates.length || selected) && <label>Formato de la nota<select name="templateId" disabled={disabled}
+      value={selected?.id ?? ""} aria-invalid={!!retired}
+      ref={field => { field?.setCustomValidity(retired ? "Elija otro formato para esta nota." : ""); }} onChange={event => {
         const form = event.currentTarget.form;
         if (form) {
           const values = new FormData(form);
-          const changed = [values.get("narrative"), ...values.getAll("answer")].some(value => String(value ?? "").trim());
-          if (changed && !window.confirm("¿Descartar el texto local y usar otro formato?")) return;
+          const changed = [values.get("narrative"), ...values.getAll("answer")].some(value => String(value ?? "").length);
+          if (changed && !window.confirm("¿Descartar las respuestas de este borrador y empezar con el nuevo formato en blanco?")) return;
         }
-        setId(event.target.value);
+        select?.(templates.find(item => item.id === event.target.value));
       }}>
+      {retired && <option value={selected.id}>{selected.name} · v{selected.version} (retirada)</option>}
       <option value="">Narrativa libre</option>
       {templates.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
     </select></label>}
+    {retired && <p className="clinical-callout" role="alert">
+      Esta versión ya no admite notas nuevas. Sus respuestas siguen aquí. Para guardar, elija otro formato
+      o narrativa libre. Al confirmar el cambio se descartarán las respuestas de este borrador.
+    </p>}
     {template ? <AnswerFields key={template.id} template={template} values={note?.answers ?? []} disabled={disabled} /> :
       <label>{note ? "Contenido del borrador" : "Nota sintética"}<textarea name="narrative" required
         defaultValue={note?.narrative} maxLength={8000} rows={3} disabled={disabled} /></label>}

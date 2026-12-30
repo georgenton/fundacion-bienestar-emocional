@@ -82,7 +82,7 @@ export function Records({ path, request, guard }: { path: string; request: Reque
         La atención concluyó. Los nuevos aportes conservan su fecha de registro y siguen su propio proceso de revisión.
       </p>}
       {!onlyReview && <NewNoteForm encounterId={encounter.id} status={encounter.status} path={path}
-        request={request} editor={editor} templates={stage.templates ?? []} busy={action.busy || busy} />}
+        request={request} editor={editor} refresh={data.reload} templates={stage.templates ?? []} busy={action.busy || busy} />}
       {encounter.notes.filter(note => !onlyReview || reviewable(note)).map(note => <NoteCard key={`${note.id}-${note.version}`} note={note} stage={stage}
         path={path} request={request} refresh={data.reload} editor={editor} saving={busy} dirty={dirty} />)}
       {!onlyReview && encounter.status === "OPEN" && stage.function === "TREATING_PROFESSIONAL" &&
@@ -92,25 +92,37 @@ export function Records({ path, request, guard }: { path: string; request: Reque
   </div>;
 }
 
-function NewNoteForm({ encounterId, status, path, request, editor, templates, busy }: {
+function NewNoteForm({ encounterId, status, path, request, editor, refresh, templates, busy }: {
   encounterId: string; status: Encounter["status"]; path: string; request: Requester; editor: RecordEditor;
-  templates: NoteTemplate[]; busy: boolean;
+  templates: NoteTemplate[]; busy: boolean; refresh: () => Promise<void>;
 }) {
   const draftId = useRef<string | undefined>(undefined);
-  const [generation, setGeneration] = useState(0);
-  return <form className="clinical-new" onReset={() => setGeneration(value => value + 1)}
+  const [selected, setSelected] = useState<NoteTemplate>();
+  const retired = selected && !templates.some(item => item.id === selected.id);
+  return <form className="clinical-new" onReset={() => setSelected(undefined)}
     {...editor("new", async form => {
       draftId.current ??= crypto.randomUUID();
       const content = notePayload(form);
-      const saved = await request<Note>(`${path}/encounters/${encounterId}/notes`, { ...content, draftId: draftId.current });
+      let saved: Note;
+      try {
+        saved = await request<Note>(`${path}/encounters/${encounterId}/notes`, { ...content, draftId: draftId.current });
+      } catch (failure) {
+        if (content.templateId && failure instanceof ApiError && failure.status === 404) {
+          // A rejected create did not consume this draft. Recheck access
+          // and the current catalog before offering another format.
+          draftId.current = undefined;
+          await refresh();
+        }
+        throw failure;
+      }
       if (differs(saved, content)) {
         if (saved.version !== 1 || saved.status !== "DRAFT") throw new ApiError("RECORD_VERSION_CHANGED", 409);
         await request(`${path}/notes/${saved.id}`, { operation: "EDIT", version: saved.version, ...content });
       }
       draftId.current = undefined;
     })}>
-    <NoteFields key={generation} templates={templates} disabled={busy} />
-    <button disabled={busy}>{status === "OPEN" ? "Crear borrador" : "Registrar borrador posterior"}</button>
+    <NoteFields templates={templates} selected={selected} select={setSelected} disabled={busy} />
+    <button disabled={busy || retired}>{status === "OPEN" ? "Crear borrador" : "Registrar borrador posterior"}</button>
   </form>;
 }
 

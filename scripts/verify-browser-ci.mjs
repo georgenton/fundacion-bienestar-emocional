@@ -41,6 +41,7 @@ const browserPhases = {
   ],
   "browser-block-3": [
     "plantillas sintéticas del centro",
+    "edición de dos borradores por atención", "publicación con un borrador anterior pendiente",
     "sesiones", "preparar cita con las operaciones del bloque 2", "asignación y práctica de simulación",
     "aceptar dos finalidades desde el portal móvil",
     "retirar la aceptación anterior después de publicar otra versión",
