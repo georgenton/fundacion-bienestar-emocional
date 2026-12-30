@@ -21,6 +21,9 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal,
 }
 
 const errors: Record<string, string> = {
+  RIGHTS_RECIPIENT: "Revise el identificador del portal y la acreditación en este centro.",
+  RIGHTS_DATE: "Revise la recepción. Debe ser anterior o igual al registro y no puede estar en el futuro.",
+  RIGHTS_CHANGED: "Otra persona modificó esta solicitud. Consulte la versión actual antes de corregirla.",
   HOURS_OVERLAP: "Los bloques del mismo día no pueden cruzarse.",
   SERVICE_QUOTE_CHANGED: "Cambió el precio o la duración. Revise la cotización antes de continuar.",
   PERSON_STALE: "La ficha cambió. Vuelva a abrirla para revisar las modificaciones.",

@@ -7,7 +7,7 @@ import { Icon } from "./journey/shell";
 const settings = {
   Principal: [["agenda", "Citas"], ["people", "Pacientes"]],
   Clínica: [["templates", "Plantillas de notas"], ["catalog", "Servicios"], ["hours", "Horario laboral"], ["closures", "Días no laborables"], ["rooms", "Consultorios"], ["profile", "Centro"], ["representative", "Representante"]],
-  Administración: [["directory", "Profesionales"]],
+  Administración: [["desk", "Derechos del paciente"], ["directory", "Profesionales"]],
   Finanzas: [["economy", "Cobros"]],
   Configuración: [],
 } as const;
@@ -16,7 +16,7 @@ const planned = {
   Principal: [["Dashboard", "B5"]],
   Clínica: [["Sesiones clínicas", "B4"],
     ["Imagen de documentos", "B4"]],
-  Administración: [["Consentimiento informado", "B4"], ["Consentimientos", "B4"], ["Derechos del paciente", "B4"]],
+  Administración: [["Consentimiento informado", "B4"], ["Consentimientos", "B4"]],
   Finanzas: [["Métodos de pago reales", "B3"], ["Configuración de anticipos", "B3"], ["Modo de cobros", "B3"], ["Mi suscripción", "B5"]],
   Configuración: [["Generales", "B5"], ["Google Calendar", "B5"], ["Mi perfil", "B5"], ["Seguridad", "B5"]],
 };

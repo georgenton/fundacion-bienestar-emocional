@@ -12,6 +12,7 @@ import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
 import { verifyCenterSetup } from "./verify-center-setup.mjs";
 import { proveWrite, confirmDiscard, verifyPublicPricing, verifyCatalogEditor } from "./verify-catalog.mjs";
+import { verifyRightsCenters } from "./verify-rights.mjs";
 import { verifyCopilot } from "./verify-copilot.mjs";
 
 const web = process.env.WEB_ORIGIN;
@@ -306,6 +307,8 @@ try {
   phase = "agenda conflict and isolated idempotency";
   const sameKey = randomUUID();
   const hold = (site, startsAt, requestId) => ({ caseId: site.care.id, professionalId: shared.accountId, startsAt, requestId });
+  phase = "recepción de derechos, aislamiento y cambios pendientes";
+  await verifyRightsCenters({ desk, login, actors, call, foundation, horizon, f, secondPatient, runtime, button, select });
   phase = "catalog RLS, publication and pricing";
   await verifyPublicPricing({ a, b, shared, admin, accounting, clinician, exclusive, desk, api, call });
   phase = "appointment conflict and professional pricing";

@@ -205,6 +205,10 @@ model CenterMembership {
   center    Center                 @relation(fields: [centerId], references: [id], onDelete: Restrict)
   account   UserAccount            @relation(fields: [accountId], references: [id], onDelete: Cascade)
   person    Person                 @relation(fields: [centerId, personId], references: [centerId, id], onDelete: Restrict)
+  registeredReceipts RightsIntake[] @relation("IntakeAuthor")
+  checkedReceipts RightsIntake[] @relation("IntakeVerifier")
+  accessibleReceipts RightsIntake[] @relation("IntakeReader")
+  rightsOperations RightsOperation[] @relation("IntakeActor")
   roles     AccountRole[]
   ownedSetup CenterSetup?
   acceptedInvitations AccountInvitation[]
@@ -223,6 +227,7 @@ model GlobalIdentityEvent {
 }
 
 model Person {
+  linkedReceipts RightsIntake[]
   requests BookingReview[] @relation("Applicant")
   visits BookingReview[] @relation("Recipient")
   paymentsDue BookingReview[] @relation("Payer")
@@ -1186,4 +1191,52 @@ model TrialPayment {
   obligation Obligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
   receipt MoneyReceipt? @relation(fields: [receiptId], references: [id], onDelete: Restrict)
   @@index([obligationId])
+}
+
+// Administrative intake independent of a chart, attachment or delivery.
+model RightsIntake {
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
+  id String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference String
+  category String
+  description String
+  channel String
+  receivedAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  registeredById String @db.Uuid
+  applicant String
+  represented String?
+  verifiedAt DateTime? @db.Timestamptz(3)
+  verifiedById String? @db.Uuid
+  verification String?
+  readerId String? @db.Uuid
+  readerPersonId String? @db.Uuid
+  revision Int @default(1)
+
+  registeredBy CenterMembership @relation("IntakeAuthor", fields: [centerId, registeredById], references: [centerId, accountId], onDelete: Restrict)
+  verifiedBy CenterMembership? @relation("IntakeVerifier", fields: [centerId, verifiedById], references: [centerId, accountId], onDelete: Restrict)
+  reader CenterMembership? @relation("IntakeReader", fields: [centerId, readerId], references: [centerId, accountId], onDelete: Restrict)
+  readerPerson Person? @relation(fields: [centerId, readerPersonId], references: [centerId, id], onDelete: Restrict)
+  operations RightsOperation[]
+
+  @@id([centerId, id])
+  @@unique([centerId, reference])
+  @@index([centerId, receivedAt, id])
+  @@index([centerId, readerId, readerPersonId])
+}
+
+model RightsOperation {
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
+  actorId String @db.Uuid
+  requestId String @db.Uuid
+  fingerprint String
+  operation String
+  intakeId String @db.Uuid
+  revision Int
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
+  actor CenterMembership @relation("IntakeActor", fields: [centerId, actorId], references: [centerId, accountId], onDelete: Restrict)
+  intake RightsIntake @relation(fields: [centerId, intakeId], references: [centerId, id], onDelete: Restrict)
+
+  @@id([centerId, actorId, requestId])
+  @@unique([centerId, intakeId, revision])
 }

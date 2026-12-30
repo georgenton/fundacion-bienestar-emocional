@@ -16,6 +16,7 @@ import { EconomyPane } from "./economy";
 import { ReminderInbox } from "./portal";
 import { PatientPortal } from "./patient/patient-portal";
 
+import { Rights } from "./rights";
 import { Journey } from "./journey/journey";
 import type { Navigate } from "./journey/consultation";
 import { JourneyShell } from "./journey/shell";
@@ -24,7 +25,7 @@ import { CenterTeam } from "./team";
 import { centerMark } from "./appearance";
 import { CopilotSettings } from "./copilot-settings";
 
-type Pane = "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "profile" | "representative" | "directory" | "clinical" | "templates" | "practices" | "economy" | "reminders" | "team";
+type Pane = "mine" | "desk" | "patient-appointment" | "patient-account" | "journey" | "people" | "cases" | "agenda" | "catalog" | "profile" | "representative" | "directory" | "clinical" | "templates" | "practices" | "economy" | "reminders" | "team";
 type SessionScope = { accountId: string; capabilities: string[]; roleCodes: string[] };
 const patientOnly = (actor: SessionScope) => actor.roleCodes.length === 1 && actor.roleCodes[0] === "PATIENT";
 const emptyCatalog: Catalog = { published: false, services: [], professionals: [], timezone: "America/Guayaquil" };
@@ -167,6 +168,8 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
     ...(professional ? [["journey", "Mi jornada"]] as [Pane, string][] : []),
     ...(canSeePeople ? [["people", "Personas"]] as [Pane, string][] : []),
     ["cases", "Casos"],
+    ...(patient ? [["mine", "Mis derechos"]] as [Pane, string][] : []),
+    ...(scope.capabilities.includes("trial:rights:intake") ? [["desk", "Bandeja de derechos"]] as [Pane, string][] : []),
     ...(canSeeAgenda ? [["agenda", "Agenda"]] as [Pane, string][] : []),
     ...(scope.capabilities.includes("trial:note-template:publish") ? [["templates", "Plantillas de notas"]] as [Pane, string][] : []),
     ...(clinical ? [["clinical", scope.roleCodes.includes("PATIENT") ? "Consentimientos y documentos" : "Expediente"]] as [Pane, string][] : []),
@@ -180,6 +183,9 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   ];
 
   const content = <>
+      {(pane === "mine" && patient || pane === "desk" && scope.capabilities.includes("trial:rights:intake")) &&
+        <Rights key={center.id + pane} request={request} guard={guard} centerId={center.id}
+          personal={pane === "mine"} canVerify={scope.capabilities.includes("trial:rights:verify")} />}
       {pane === "journey" && professional ? <Journey request={request} guard={guard} home={journeyHome} centerName={brand}
         copilotTrial={!!trial} /> : null}
       {message ? <p className="message" role="alert">{message}</p> : null}
@@ -214,13 +220,13 @@ export function Workspace({ onSessionError, signOut, name, center, centers, swit
   </>;
 
   if (patientOnly(scope)) return <PatientPortal request={request} accountId={scope.accountId} paymentAttempts={paymentAttempts}
-    name={name} center={center} centerSelector={selector} pane={pane} modules={links} signOut={signOut} select={id => {
+    name={name} center={center} centerSelector={selector} pane={pane} modules={links} signOut={() => navigate(signOut)} select={id => navigate(() => {
       if (id === "patient-appointment" || id === "patient-account") void selectPane(id);
       else {
         const target = links.find(([key]) => key === id);
         if (target) void selectPane(target[0]);
       }
-    }}>{content}</PatientPortal>;
+    })}>{content}</PatientPortal>;
 
   if (professional) return <JourneyShell links={links} pane={pane}
     name={name} center={center} centerSelector={selector} accountId={scope.accountId} signOut={() => navigate(signOut)} select={id => {
