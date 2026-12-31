@@ -31,13 +31,15 @@ import { PracticesService } from "./clinical/practices.service.js";
 
 import { EconomyController } from "./economy/economy.controller.js";
 import { EconomyService } from "./economy/economy.service.js";
+import { RightsController } from "./rights/rights.controller.js";
+import { RightsService } from "./rights/rights.service.js";
 import { PortalController } from "./portal/portal.controller.js";
 import { PortalService } from "./portal/portal.service.js";
 
 @Module({
-  controllers: [HealthController, MeController, CasesController, AccountsController, InvitationsController, CenterSetupController,
+  controllers: [RightsController, HealthController, MeController, CasesController, AccountsController, InvitationsController, CenterSetupController,
     PeopleCasesController, CatalogController, PublicCatalogController, AppointmentsController, ClinicalController, CopilotController, EconomyController, PortalController],
-  providers: [SessionGuard, AccessPolicyService, AccountsService, InvitationsService, PeopleCasesService, CatalogService, AppointmentsService,
+  providers: [RightsService, SessionGuard, AccessPolicyService, AccountsService, InvitationsService, PeopleCasesService, CatalogService, AppointmentsService,
     ClinicalCoordinationService, ClinicalRecordsService, NoteTemplatesService, CopilotService, ConsentsService, DocumentsService, PracticesService, EconomyService, PortalService],
 })
 export class AppModule {}

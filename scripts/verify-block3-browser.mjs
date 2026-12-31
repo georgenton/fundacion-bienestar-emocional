@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { verifyRights } from "./verify-rights.mjs";
 import { clinicalView } from "./verify-clinical-view.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -501,6 +502,9 @@ try {
   assert.deepEqual(writesByEncounter, [createFirst, createSecond, createFirst, createSecond, createSecond]);
   await professional.getByText(/Acuerdo ficticio: Seguimiento de ensayo/).waitFor();
   await clinicalView(professional, "historia-versionada", ".clinical-content");
+  phase = "recepción de derechos por centro";
+  await verifyRights({ api, patient, actors, session, submit, button, call });
+  console.log("Chromium · recepción de derechos y seguimiento sintético verificados.");
   console.log("Chromium escritorio y viewport móvil: consentimiento anterior retirable, expediente, supervisión, descarga privada y cierre con documentación pendiente verificados.");
 } catch (error) {
   console.error(`Falló el recorrido sintético en la etapa ${phase}.`);

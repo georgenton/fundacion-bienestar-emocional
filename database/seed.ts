@@ -23,6 +23,7 @@ const roles = [
   { code: "SUPERVISOR", description: "Supervisor con acceso solo por asignación", isStaff: true, isClinical: true },
   { code: "INTERN", description: "Pasante con alcance temporal", isStaff: true, isClinical: true },
   { code: "PATIENT", description: "Paciente por identidad y participación", isStaff: false, isClinical: false },
+  { code: "RIGHTS_COORDINATOR", description: "Coordinación sintética de derechos sin alcance clínico", isStaff: true, isClinical: false },
   { code: "SUPPORT", description: "Soporte técnico sin lectura ordinaria", isStaff: true, isClinical: false },
 ] as const;
 
@@ -43,6 +44,8 @@ const capabilityDefinitions = [
   [capabilities.patientInvite, "Invitar a una persona registrada con rol paciente"],
   [capabilities.agendaManage, "Capacidad administrativa de agenda"],
   [capabilities.agendaConfigure, "Configuración sintética de agenda"],
+  [capabilities.rightsIntake, "Registrar y consultar solicitudes de derechos de ensayo"],
+  [capabilities.rightsVerify, "Comprobar identidad y acreditar seguimiento en el ensayo"],
   [capabilities.trialNotePublish, "Diseñar y publicar plantillas de notas en el ensayo sintético"],
   [capabilities.clinicalCoordinate, "Otorgar alcance clínico por caso"],
   [capabilities.practiceCoordinate, "Coordinar prácticas sintéticas"],
@@ -56,7 +59,8 @@ const blockTwoCapabilities = [
 const roleCapabilities: Record<string, string[]> = {
   FINANCE: [capabilities.financeRegister, capabilities.financeVerify, capabilities.financeApprove, capabilities.financeExecute],
   OPERATIONS_ADMIN: [capabilities.financeGrant, "case:list:all", "account:disable", "account:invite", "audit:read", ...blockTwoCapabilities],
-  RECEPTION: [capabilities.financeRegister, "case:list:all", "case:overview:read", ...blockTwoCapabilities],
+  RIGHTS_COORDINATOR: [capabilities.rightsIntake, capabilities.rightsVerify],
+  RECEPTION: [capabilities.rightsIntake, capabilities.financeRegister, "case:list:all", "case:overview:read", ...blockTwoCapabilities],
   CLINICAL_COORDINATOR: [capabilities.trialNotePublish, capabilities.clinicalCoordinate, capabilities.practiceCoordinate, capabilities.caseListAll, capabilities.caseOverviewRead],
   PROFESSIONAL: [],
   SUPERVISOR: [],
@@ -69,6 +73,7 @@ const actorDefinitions = [
   ["finance", "Finanzas Sintéticas", "finance@example.test", "FINANCE"],
   ["clinicalCoordinator", "Coordinación Clínica Sintética", "coordination@example.test", "CLINICAL_COORDINATOR"],
   ["operationsAdmin", "Administración Operativa Sintética", "operations.admin@example.test", "OPERATIONS_ADMIN"],
+  ["rightsDesk", "Coordinación de Derechos Sintética", "derechos@example.test", "RIGHTS_COORDINATOR"],
   ["reception", "Recepción Sintética", "reception@example.test", "RECEPTION"],
   ["professional", "Profesional Sintético", "professional@example.test", "PROFESSIONAL"],
   ["professionalB", "Profesional B Sintético", "professional-b@example.test", "PROFESSIONAL"],
