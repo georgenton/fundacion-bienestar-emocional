@@ -210,3 +210,186 @@ export async function verifyRights({ api, patient, actors, session, submit, butt
   assert.equal((await call(desk, "rights/desk/" + last.id)).revision, 1);
   await desk.close();
 }
+
+// Anonymous public catalog. The synthetic code goes directly from the private
+// outbox into the input. Never include that page in a capture with a filled code.
+export async function verifyPublicRights({ browser, actors, api, web, outbox, prisma, evidence, foundation }) {
+  const { readFile, mkdir } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const url = web + "/servicios/fundacion";
+  const post = api + "/api/public/catalog/fundacion/rights/";
+  const identity = "0000000001";
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "es-EC" });
+  page.setDefaultTimeout(12_000);
+  const region = page.locator(".public-rights");
+  const input = name => region.locator('[name="' + name + '"]');
+  const button = label => region.getByRole("button", { name: label, exact: true });
+  const open = async () => {
+    await page.goto(url);
+    await page.getByRole("link", { name: /Data rights/ }).click();
+    await input("number").waitFor();
+  };
+  const evidenceEnv = process.env.FBE_B4_EVIDENCE_DIR;
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    process.env.FBE_B4_EVIDENCE_DIR = evidence;
+  }
+  const capture = async label => {
+    await clinicalView(page, "entrada-" + label, ".public-rights", true);
+    assert(await page.evaluate(async () => {
+      await document.fonts.ready;
+      const label = document.querySelector("#public-title");
+      return getComputedStyle(label).fontFamily.includes("Atkinson") &&
+        [...document.fonts].some(face => face.family.includes("Atkinson") && face.status === "loaded") &&
+        [...document.images].some(image => image.src.startsWith(location.origin + "/") && image.naturalWidth > 0);
+    }));
+  };
+  const send = async () => {
+    const answer = page.waitForResponse(r => r.url() === post + "code" && r.request().method() === "POST");
+    await button("Solicitar código").click();
+    const result = await answer;
+    assert.equal(result.status(), 202);
+    assert.deepEqual(await result.json(), { state: "CHECK_CHANNEL" });
+    await input("code").waitFor();
+    return result.request().postDataJSON();
+  };
+  const code = async key => JSON.parse(await readFile(resolve(outbox, "rights", "fundacion", key + ".json"), "utf8")).code;
+  const requestBody = key => ({ purpose: "RIGHTS_INTAKE", issueKey: key, requestId: randomUUID(),
+      document: { type: "ID", country: "EC", number: identity }, applicant: "Presentación ficticia", description: "Ensayo sin caso",
+      category: "ACCESS" });
+  const expected = { state: "UNAVAILABLE" };
+  const base = await prisma.person.findUniqueOrThrow({ where: { id: actors.patient.personId },
+    select: { contactEmail: true, documentKey: true } });
+  const person = { id: actors.patient.personId };
+  await prisma.person.update({ where: person, data: { contactEmail: actors.patient.email, documentKey: "ID/EC/" + identity } });
+  try {
+    await open();
+    await page.bringToFront();
+    await capture("documento");
+    await input("number").focus();
+    await page.keyboard.type(identity);
+    await page.keyboard.press("Tab");
+    assert(await button("Solicitar código").evaluate(el => el === document.activeElement));
+    await region.getByRole("link").click();
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await input("number").inputValue(), identity);
+    const first = await send();
+    const secret = await code(first.issueKey);
+    await capture("solicitud");
+    await button("English").click();
+    await input("applicant").fill("Persona ficticia");
+    await input("description").fill("Access request for synthetic data");
+    await capture("english");
+    await input("code").fill(secret);
+    await prisma.$executeRaw`UPDATE "RightsChallenge" SET "issuedAt" = clock_timestamp()-interval '11 minutes',
+      "expiresAt" = clock_timestamp()-interval '1 minute' WHERE "issueKey" = ${first.issueKey}::uuid`;
+    await button("Submit request").click();
+    await region.getByRole("alert").waitFor();
+    assert.equal(await input("description").inputValue(), "Access request for synthetic data");
+    await button("Start over").click();
+    await button("Discard and leave").click();
+    await button("Español").click();
+    await input("number").fill(identity);
+    const current = await send();
+    const receivedCode = await code(current.issueKey);
+    const fields = requestBody(current.issueKey);
+    const crossed = await page.request.post(api + "/api/public/catalog/horizonte-ensayo/rights/receive", {
+      headers: { Origin: web }, data: { ...fields, code: receivedCode } });
+    assert.deepEqual(await crossed.json(), expected);
+    const missing = await page.request.post(post + "receive", { headers: { Origin: web },
+      data: { ...fields, code: receivedCode, purpose: "DOWNLOAD" } });
+    assert.equal(missing.status(), 400);
+
+    const narrative = "Texto ficticio del ensayo de pérdida de respuesta";
+    await input("applicant").fill("Persona de ensayo");
+    await input("description").fill(narrative);
+    await input("code").fill(receivedCode);
+    const hold = Promise.withResolvers();
+    const saved = Promise.withResolvers();
+    let body;
+    let calls = 0;
+    await page.route(post + "receive", async route => {
+      const resp = await route.fetch();
+      const result = await resp.json();
+      assert.equal(result.state, "RECEIVED");
+      if (++calls === 1) {
+        body = route.request().postData();
+        saved.resolve(result);
+        await hold.promise;
+        return route.abort();
+      }
+      assert(route.request().postData() === body);
+      assert.deepEqual(result, await saved.promise);
+      return route.fulfill({ response: resp });
+    });
+    await button("Presentar solicitud").click();
+    const accepted = await saved.promise;
+    try {
+      assert(await input("description").isDisabled());
+      await region.getByRole("link").click();
+      assert.equal(await button("Descartar y salir").count(), 0);
+      await button("Seguir aquí").click();
+      await button("English").click();
+    } finally { hold.resolve(); }
+    await button("Check this submission").waitFor();
+    assert.equal(await input("code").getAttribute("type"), "password");
+    assert.equal(await input("description").inputValue(), narrative);
+    assert(await input("description").isDisabled());
+    let reads = 0;
+    await page.route(post + "receipt", async route => {
+      assert(route.request().postData() === body);
+      if (++reads === 1) return route.fulfill({ status: 503, json: { code: "UNAVAILABLE" } });
+      await route.continue();
+    });
+    const noRead = page.waitForResponse(r => r.url() === post + "receipt" && r.status() === 503);
+    await button("Check this submission").click();
+    await noRead;
+    await button("Check this submission").waitFor();
+    await region.getByRole("link").click();
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    assert(await input("description").isDisabled());
+    assert.equal(await input("description").inputValue(), narrative);
+    await button("Check this submission").click();
+    await region.getByText(accepted.reference, { exact: true }).waitFor();
+    assert.equal(calls, 2);
+    assert.equal(reads, 2);
+    assert.equal(await prisma.rightsIntake.count({ where: { description: narrative, channel: "PUBLIC", readerId: null } }), 1);
+    await capture("acuse");
+    assert(!((await region.innerText()).includes(narrative)));
+    await page.unroute(post + "receive");
+
+    await open();
+    await input("number").fill(identity);
+    const target = await send();
+    const correct = await code(target.issueKey);
+    await input("applicant").fill("Persona de ensayo");
+    await input("description").fill("Solo prueba");
+    await input("code").fill(correct === "111111" ? "222222" : "111111");
+    for (let i = 0; i < 3; i++) {
+      await button("Presentar solicitud").click();
+      await region.getByRole("alert").waitFor();
+    }
+    await input("code").fill("");
+    await input("applicant").fill("");
+    await input("description").fill("");
+    await button("Empezar de nuevo").click();
+    await button("Descartar y salir").click();
+    await page.reload();
+    await button("English").click();
+    await input("number").fill("0000001234");
+    await button("Request code").click();
+    await input("code").waitFor();
+    await capture("reapertura");
+    assert.deepEqual(await (await page.request.post(post + "receive", {
+      headers: { Origin: web }, data: { ...requestBody(target.issueKey), code: correct } })).json(), expected);
+    const limits = await prisma.rightsThrottle.findMany({ where: { centerId: foundation } });
+    assert(limits.some(limit => limit.blockedUntil > new Date()));
+  } finally {
+    await page.context().close();
+    await prisma.person.update({ where: person, data: base });
+    if (evidenceEnv === undefined) delete process.env.FBE_B4_EVIDENCE_DIR;
+    else process.env.FBE_B4_EVIDENCE_DIR = evidenceEnv;
+  }
+}

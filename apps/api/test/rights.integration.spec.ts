@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
@@ -209,5 +209,163 @@ describe("Derechos · recepción y vínculo con una persona local", () => {
       await prisma.accountRole.updateMany({ where: { centerId, accountId }, data: { endsAt: role.endsAt } });
     }
     expect(await prisma.rightsOperation.count({ where: { intakeId: created.id } })).toBe(2);
+  });
+});
+
+// Public HTTP entry. Both Nest instances share only the disposable PostgreSQL and
+// the private test transport. No clock, session or limiter is mocked here.
+describe("Entrada pública de derechos · acreditación limitada al acuse", () => {
+  let second: INestApplication;
+  const box = () => join(dir, "rights", "fundacion");
+  const path = "/api/public/catalog/fundacion/rights/";
+  const expires = 600_000;
+
+  beforeAll(async () => {
+    process.env.FBE_FIXTURE_DIRECTORY = dir;
+    second = await createApp();
+  });
+  afterAll(async () => {
+    await second?.close();
+    delete process.env.FBE_FIXTURE_DIRECTORY;
+  });
+
+  const start = (number = "0000000001") => ({
+    purpose: "RIGHTS_INTAKE", issueKey: randomUUID(), document: { type: "ID", country: "EC", number },
+  });
+  const pathFor = (k: string) => join(box(), k + ".json");
+  function post(action: string, data: object, other = false) {
+    return request((other ? second : app).getHttpServer()).post(path + action).set("Origin", origin).send(data);
+  }
+  async function issue() {
+    const data = start();
+    const res = await post("code", data);
+    expect(res.status).toBe(202);
+    const note = JSON.parse(await readFile(pathFor(data.issueKey), "utf8"));
+    expect(note.email === fixtures.patient!.email).toBe(true);
+    expect(note.purpose).toBe(data.purpose);
+    expect(res.text.includes(note.code)).toBe(false);
+    return { ...data, code: String(note.code), applicant: "Persona sintética de ejemplo",
+      description: "Petición pública de prueba " + randomUUID(), category: "ACCESS", requestId: randomUUID() };
+  }
+  async function resetLimits() {
+    // Simulate the end of the window only BETWEEN fixtures.
+    await prisma.rightsThrottle.deleteMany({ where: { centerId } });
+  }
+
+  it("conserva respuesta, idempotencia y buzón ante documentos sin contacto", async () => {
+    const request = start();
+    const [one, two, unknown] = await Promise.all([post("code", request), post("code", request, true),
+      post("code", start("0009988771"))]);
+    for (const reply of [one, two, unknown]) {
+      expect(reply.status).toBe(202);
+      expect(reply.headers["cache-control"]).toContain("no-store");
+      expect(reply.body).toEqual({ state: "CHECK_CHANNEL" });
+    }
+    expect((await readdir(box())).filter(k => k.endsWith(".json"))).toHaveLength(1);
+    const mail = await readFile(pathFor(request.issueKey), "utf8");
+    await post("code", request);
+    expect((await readFile(pathFor(request.issueKey), "utf8")) === mail).toBe(true);
+    expect((await post("code", { ...start(), email: fixtures.clinicalPatient!.email })).status).toBe(400);
+    const last = start();
+    await post("code", start("0009988772"));
+    expect((await post("code", last)).body).toEqual(unknown.body);
+    await expect(stat(pathFor(last.issueKey))).rejects.toMatchObject({ code: "ENOENT" });
+    await resetLimits();
+  });
+
+  it("cuenta fallos únicos en dos API, bloquea 15 minutos y conserva el límite al cambiar de documento", async () => {
+    const one = await issue();
+    const two = await issue();
+    const wrong = { ...one, code: one.code === "111111" ? "111112" : "111111" };
+    const wrongState = { state: "UNAVAILABLE" };
+    await Promise.all([post("receive", wrong), post("receive", wrong, true)]);
+    expect((await post("receive", { ...one, purpose: "DOWNLOAD" })).status).toBe(400);
+    expect((await post("receive", { ...one, requestId: randomUUID(), code: wrong.code }, true)).body).toEqual(wrongState);
+    expect((await post("receive", { ...two, requestId: randomUUID(), code: two.code === "111111" ? "111112" : "111111" })).body)
+      .toEqual(wrongState);
+    const buckets = await prisma.rightsThrottle.findMany({ where: { centerId } });
+    expect(buckets.length).toBe(2);
+    for (const row of buckets) {
+      expect(row.failures).toHaveLength(3);
+      expect(row.blockedUntil!.getTime() - row.failures[2]!.getTime()).toBe(900_000);
+    }
+    expect((await post("receive", { ...two, requestId: randomUUID() }, true)).body).toEqual(wrongState);
+    const renewal = start("0000000002");
+    await post("code", renewal);
+    expect(await prisma.rightsChallenge.findFirst({ where: { issueKey: renewal.issueKey } })).toBeNull();
+    await resetLimits();
+  });
+
+  it("comprueba la caducidad en PostgreSQL y el límite excluyente después de la espera", async () => {
+    const data = await issue();
+    const challenge = await prisma.rightsChallenge.findFirstOrThrow({ where: { issueKey: data.issueKey } });
+    expect(challenge.expiresAt.getTime() - challenge.issuedAt.getTime()).toBe(expires);
+    const key = { centerId, issueKey: data.issueKey };
+    const invalid = { state: "UNAVAILABLE" };
+    await prisma.$executeRaw`UPDATE "RightsChallenge" SET "issuedAt" = clock_timestamp() - interval '10 minutes',
+      "expiresAt" = clock_timestamp() WHERE "issueKey" = ${key.issueKey}::uuid`;
+    expect((await post("receive", data)).body).toEqual(invalid);
+    await prisma.rightsChallenge.update({ where: { centerId_issueKey: key }, data: { expiresAt: now(-250) } });
+    expect((await post("receive", data, true)).body).toEqual(invalid);
+    expect((await post("receipt", data)).body).toEqual(invalid);
+    expect(await prisma.rightsIntake.count({ where: { description: data.description } })).toBe(0);
+    await resetLimits();
+  });
+
+  it("rechaza otro contacto antes del alta y tampoco entrega al buzón que se acaba de escribir", async () => {
+    const personId = fixtures.patient!.personId;
+    const old = await issue();
+    await prisma.person.update({ where: { id: personId }, data: { contactEmail: fixtures.clinicalPatient!.email } });
+    try {
+      const next = start();
+      const response = await post("code", next);
+      expect(response.body).toEqual({ state: "CHECK_CHANNEL" });
+      await expect(stat(pathFor(next.issueKey))).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await post("receive", old, true)).body).toEqual({ state: "UNAVAILABLE" });
+      expect(await prisma.rightsIntake.count({ where: { description: old.description } })).toBe(0);
+    } finally {
+      await prisma.person.update({ where: { id: personId }, data: { contactEmail: fixtures.patient!.email } });
+      await resetLimits();
+    }
+  });
+
+  it("revalida el destinatario, deduplica la recepción y conserva solo el acuse de representación", async () => {
+    const before = await prisma.careCase.count();
+    const data = { ...await issue(), represented: "Otra identidad de ensayo" };
+    const hidden = { state: "UNAVAILABLE" };
+    expect((await post("receipt", data)).body).toEqual(hidden);
+    const alternate = await issue();
+    if (alternate.code !== data.code) {
+      expect((await post("receive", { ...data, code: alternate.code, requestId: randomUUID() })).body).toEqual(hidden);
+    }
+    const [first, duplicate] = await Promise.all([post("receive", data), post("receive", data, true)]);
+    expect(first.body.state).toBe("RECEIVED");
+    expect(first.body).toEqual(duplicate.body);
+    expect(Object.keys(first.body).sort()).toEqual(["createdAt", "reference", "state"]);
+    expect((await post("receipt", data, true)).body).toEqual(first.body);
+    expect((await post("receive", { ...data, requestId: randomUUID() })).body).toEqual(hidden);
+    expect((await post("receive", { ...data, description: "Una operación distinta" })).body).toEqual(hidden);
+    const row = await prisma.rightsIntake.findFirstOrThrow({ where: { reference: first.body.reference } });
+    expect(row).toMatchObject({ channel: "PUBLIC", verifiedAt: null, readerId: null, readerPersonId: null, registeredById: null });
+    expect(await prisma.rightsIntake.count({ where: { description: data.description } })).toBe(1);
+    expect(await prisma.careCase.count()).toBe(before);
+    status(await read("patient", "mine/" + row.id), 404);
+    status(await read("reception", "desk/" + row.id), 200);
+    const events = await prisma.auditEvent.findMany({ where: { action: "RIGHTS_PUBLIC_RECEIVED", resourceId: row.id },
+      select: { action: true, context: true, reasonCode: true } });
+    expect(events).toHaveLength(1);
+    for (const secret of [data.code, data.description, data.document.number, fixtures.patient!.email]) {
+      expect(JSON.stringify(events).includes(secret)).toBe(false);
+    }
+    const lookup = { centerId_personId: { centerId, personId: fixtures.patient!.personId } };
+    await prisma.centerMembership.update({ where: lookup, data: { status: "REVOKED", revokedAt: new Date() } });
+    try {
+      expect((await post("receipt", data, true)).body).toEqual(hidden);
+      expect((await post("receive", data)).body).toEqual(hidden);
+      expect((await post("receive", alternate)).body).toEqual(hidden);
+    } finally {
+      await prisma.centerMembership.update({ where: lookup, data: { status: "ACTIVE", revokedAt: null } });
+    }
+    await resetLimits();
   });
 });

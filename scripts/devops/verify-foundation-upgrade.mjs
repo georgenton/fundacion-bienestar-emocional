@@ -72,7 +72,7 @@ function databaseUrl(db) {
   return url.toString();
 }
 
-function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false, normalizeSchedule = false, normalizeInquiries = false, normalizeCheckout = false, normalizeNotes = false, normalizeRights = false) {
+function snapshot(database, compareCenters = false, normalizeSetup = false, exact = false, normalizeCatalog = false, normalizeSchedule = false, normalizeInquiries = false, normalizeCheckout = false, normalizeNotes = false, normalizeRights = false, normalizePublic = false) {
   // At schema 8 the trial flag and global identity audit are already part of
   // the baseline. Only columns and tables introduced in 9 may be omitted.
   const base = exact || normalizeSetup ? "to_jsonb(t)" : compareCenters ? "to_jsonb(t) - 'trialOnly'" : "to_jsonb(t) - 'centerId'";
@@ -80,6 +80,7 @@ function snapshot(database, compareCenters = false, normalizeSetup = false, exac
     ? `${base} - ARRAY['revokedAt','acceptedById','requestKey','fingerprint']` : base;
   const excluded = ["_prisma_migrations", "CenterCopilot"];
   if (normalizeNotes) excluded.push("NoteTemplate");
+  if (normalizePublic || normalizeRights) excluded.push("RightsChallenge", "RightsThrottle");
   if (normalizeRights) excluded.push("RightsIntake", "RightsOperation");
   if (normalizeCheckout) excluded.push("BookingReview", "TrialPayment");
   if (normalizeInquiries) excluded.push("BookingInquiry");
@@ -586,7 +587,8 @@ try {
   phase = "upgrade-forms-to-rights-and-restore-sixteen";
   const beforeRights = snapshot(upgradeDatabase, true, false, true);
   const rightsArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
-  output(migrate(config, upgradeDatabase));
+  await cp(join(migrations, "202612310001_rights_intake"), join(setupDirectory, "202612310001_rights_intake"), { recursive: true });
+  output(migrate(setupConfig, upgradeDatabase));
   const rights = appliedMigrations(upgradeDatabase);
   assert.deepEqual(rights.slice(0, -1), forms);
   assert.equal(rights.at(-1).split(":")[0], "202612310001_rights_intake");
@@ -602,6 +604,27 @@ try {
   assert.deepEqual(snapshot(rightsReturn, true, false, true), beforeRights);
   assert.deepEqual(readLedger(rightsReturn), legacyLedger);
   await verifyFiles(setupFiles, fileManifest(rightsReturn));
+
+  phase = "upgrade-rights-to-public-and-restore-seventeen";
+  const beforePublic = snapshot(upgradeDatabase, true, false, true);
+  const publicArchive = runDocker(["exec", container, "pg_dump", "-Fc", "-U", user, upgradeDatabase]);
+  output(migrate(config, upgradeDatabase));
+  const entry = appliedMigrations(upgradeDatabase);
+  assert.deepEqual(entry.slice(0, -1), rights);
+  assert.equal(entry.at(-1).split(":")[0], "202612310002_public_rights");
+  assert.deepEqual(snapshot(upgradeDatabase, true, false, true, false, false, false, false, false, false, true), beforePublic);
+  for (const relation of ["RightsChallenge", "RightsThrottle"]) {
+    assert.equal(sql(upgradeDatabase, `SELECT count(*) FROM "${relation}"`), "0");
+  }
+  assert.deepEqual(readLedger(upgradeDatabase), legacyLedger);
+  await verifyFiles(setupFiles, fileManifest(upgradeDatabase));
+  const publicReturn = "fbe_public_seventeen_return";
+  runDocker(["exec", container, "createdb", "-U", user, publicReturn]);
+  runDocker(["exec", "-i", container, "pg_restore", "--exit-on-error", "-U", user, "-d", publicReturn], { input: publicArchive });
+  assert.deepEqual(appliedMigrations(publicReturn), rights);
+  assert.deepEqual(snapshot(publicReturn, true, false, true), beforePublic);
+  assert.deepEqual(readLedger(publicReturn), legacyLedger);
+  await verifyFiles(setupFiles, fileManifest(publicReturn));
 
   phase = "exercise-audited-ledger-and-durable-worker-after-upgrade";
   const exercise = `
@@ -648,7 +671,7 @@ try {
     sql(upgradeDatabase, 'ALTER TABLE "NoteTemplate" ENABLE ROW LEVEL SECURITY');
   }
   checkRuntime(workerUrl.toString(), "allow");
-  for (const table of ["RightsIntake", "RightsOperation"]) {
+  for (const table of ["RightsIntake", "RightsOperation", "RightsChallenge", "RightsThrottle"]) {
     sql(upgradeDatabase, `ALTER TABLE "${table}" DISABLE ROW LEVEL SECURITY`);
     try { checkRuntime(workerUrl.toString(), "deny"); }
     finally { sql(upgradeDatabase, `ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY`); }
@@ -716,6 +739,7 @@ try {
     inconsistentIsolationUpgradeRejectedAtomically: true,
     configuredMigrations: configured.length, returnedFromSetup: isolated.length, setupRuntimePrivilegesVerified: true,
     reconciledIsolationTables: beforeSetup.length, centerOwnerScopeVerified: true,
+    publicMigrations: entry.length, returnedFromPublic: rights.length, reconciledPublicTables: beforePublic.length,
     rightsMigrations: rights.length, returnedFromRights: forms.length, reconciledRightsTables: beforeRights.length,
     formMigrations: forms.length, returnedFromForms: checkout.length, reconciledFormTables: beforeForms.length,
     checkoutMigrations: checkout.length, returnedFromCheckout: inquiry.length, reconciledCheckoutTables: beforeCheckout.length,

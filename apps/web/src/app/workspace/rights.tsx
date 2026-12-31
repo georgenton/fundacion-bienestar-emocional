@@ -10,7 +10,7 @@ const categories = {
   ACCESS: "Acceso", RECTIFICATION: "Rectificación", ERASURE: "Supresión",
   OBJECTION: "Oposición", PORTABILITY: "Portabilidad", RESTRICTION: "Suspensión",
 };
-const channels = { PORTAL: "Portal", IN_PERSON: "Presencial", PHONE: "Teléfono", WRITTEN: "Escrito" };
+const channels = { PUBLIC: "Entrada pública", PORTAL: "Portal", IN_PERSON: "Presencial", PHONE: "Teléfono", WRITTEN: "Escrito" };
 const methods = { IN_PERSON: "Comprobación presencial", ASSISTED_REVIEW: "Revisión asistida" };
 type Receipt = { id: string; reference: string; category: keyof typeof categories; channel: keyof typeof channels;
   receivedAt: string; createdAt: string; verifiedAt: string | null; revision: number };
@@ -355,7 +355,7 @@ function ReceiptDetail({ row, personal, verify, start, busy }: {
     {row.restricted ? <p>Acuse de recepción. El centro debe comprobar identidad y representación para mostrar el detalle.</p> :
       <p className="rights-description">{row.description}</p>}
     {!personal && <div className="rights-actions">
-      {!row.verifiedAt && row.channel !== "PORTAL" &&
+      {!row.verifiedAt && row.channel !== "PORTAL" && row.channel !== "PUBLIC" &&
         <button type="button" className="secondary" disabled={busy} onClick={() => start("EDIT")}>{titles.EDIT}</button>}
       {verify && !row.verifiedAt && <button type="button" disabled={busy} onClick={() => start("VERIFY")}>{titles.VERIFY}</button>}
       {verify && row.verifiedAt && !row.portalLinked && <button type="button" disabled={busy} onClick={() => start("LINK")}>{titles.LINK}</button>}

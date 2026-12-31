@@ -67,7 +67,7 @@ export async function assertCenterRuntime() {
         'Person', 'CareCase', 'ServiceDefinition', 'ConsentTemplate', 'Practice', 'AccountInvitation',
         'AuditEvent', 'MoneyReceipt', 'Settlement', 'FinanceCommand', 'AgendaRequest', 'ProfessionalHours',
         'ProfessionalAbsence', 'ReminderPreference', 'CaseParticipant', 'AccountRole', 'ServiceProfessional',
-        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote', 'NoteTemplate', 'RightsIntake', 'RightsOperation',
+        'ServiceTariff', 'CaseAssignment', 'Appointment', 'ConsentRecord', 'Encounter', 'ClinicalNote', 'NoteTemplate', 'RightsIntake', 'RightsOperation', 'RightsChallenge', 'RightsThrottle',
         'NoteReview', 'ClinicalAddendum', 'PracticeChange', 'PracticeActivity', 'AttachmentShare',
         'InformationRequest', 'Obligation', 'PaymentApplication', 'SolidarityAward', 'PaymentRefund',
         'SettlementLine', 'ReminderJob', 'ReminderDelivery', 'VideoMeeting', 'PrivateAttachment', 'CenterCopilot', 'CenterCatalog', 'BookingInquiry', 'BookingReview', 'TrialPayment'

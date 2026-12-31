@@ -12,7 +12,7 @@ import { createPrismaClient, prisma } from "@fbe/database";
 import { chromium } from "playwright";
 import { verifyCenterSetup } from "./verify-center-setup.mjs";
 import { proveWrite, confirmDiscard, verifyPublicPricing, verifyCatalogEditor } from "./verify-catalog.mjs";
-import { verifyRightsCenters } from "./verify-rights.mjs";
+import { verifyPublicRights, verifyRightsCenters } from "./verify-rights.mjs";
 import { verifyCopilot } from "./verify-copilot.mjs";
 
 const web = process.env.WEB_ORIGIN;
@@ -683,6 +683,9 @@ try {
     };
     await call(admin, foundation, "agenda/catalog/services", offerData);
     await call(admin, foundation, "agenda/catalog/publication", { published: true });
+    phase = "recepción de derechos sin sesión";
+    await verifyPublicRights({ browser, actors, api, web, outbox, prisma, evidence, foundation });
+    phase = "catalog and public slots";
     const site = "public/catalog/fundacion";
     const current = async () => (await call(admin, null, site)).services.find(item => item.professionals.some(pro => pro.amountMinor === 4200));
     const offer = await current();

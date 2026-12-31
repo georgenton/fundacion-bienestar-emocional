@@ -162,7 +162,8 @@ async function run(): Promise<void> {
   for (const [key, displayName, email, roleCode] of actorDefinitions) {
     const password = `Syn!${randomBytes(18).toString("base64url")}`;
     const signedUp = await getEnrollmentAuth().api.signUpEmail({ body: { name: displayName, email, password } });
-    const person = await prisma.person.create({ data: { displayName, contactEmail: email, synthetic: true } });
+    const person = await prisma.person.create({ data: { displayName, contactEmail: email, synthetic: true,
+      ...(key === "patient" && { documentKey: "ID/EC/0000000001" }) } });
     const isStaff = roleCode !== "PATIENT";
     const userAccount = await prisma.userAccount.create({
       data: {
