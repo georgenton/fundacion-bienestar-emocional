@@ -134,6 +134,8 @@ enum CenterMembershipStatus {
 }
 
 model Center {
+  rightsChallenges RightsChallenge[]
+  rightsThrottles RightsThrottle[]
   trialOnly Boolean @default(false)
   noteTemplates NoteTemplate[]
   id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -1195,6 +1197,7 @@ model TrialPayment {
 
 // Administrative intake independent of a chart, attachment or delivery.
 model RightsIntake {
+  publicProof RightsChallenge?
   centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
   id String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   reference String
@@ -1203,7 +1206,7 @@ model RightsIntake {
   channel String
   receivedAt DateTime @db.Timestamptz(3)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
-  registeredById String @db.Uuid
+  registeredById String? @db.Uuid
   applicant String
   represented String?
   verifiedAt DateTime? @db.Timestamptz(3)
@@ -1213,7 +1216,7 @@ model RightsIntake {
   readerPersonId String? @db.Uuid
   revision Int @default(1)
 
-  registeredBy CenterMembership @relation("IntakeAuthor", fields: [centerId, registeredById], references: [centerId, accountId], onDelete: Restrict)
+  registeredBy CenterMembership? @relation("IntakeAuthor", fields: [centerId, registeredById], references: [centerId, accountId], onDelete: Restrict)
   verifiedBy CenterMembership? @relation("IntakeVerifier", fields: [centerId, verifiedById], references: [centerId, accountId], onDelete: Restrict)
   reader CenterMembership? @relation("IntakeReader", fields: [centerId, readerId], references: [centerId, accountId], onDelete: Restrict)
   readerPerson Person? @relation(fields: [centerId, readerPersonId], references: [centerId, id], onDelete: Restrict)
@@ -1239,4 +1242,35 @@ model RightsOperation {
 
   @@id([centerId, actorId, requestId])
   @@unique([centerId, intakeId, revision])
+}
+
+model RightsChallenge {
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
+  issueKey String @db.Uuid
+  contact String
+  origin String
+  binding String
+  verifier String
+  issuedAt DateTime @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  usedAt DateTime? @db.Timestamptz(3)
+  intakeId String? @db.Uuid
+  receipt String?
+  denied String[] @default([])
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+  intake RightsIntake? @relation(fields: [centerId, intakeId], references: [centerId, id], onDelete: Restrict)
+
+  @@id([centerId, issueKey])
+  @@unique([centerId, intakeId])
+}
+
+model RightsThrottle {
+  centerId String @default(dbgenerated("fbe_center_default()")) @db.Uuid
+  scope String
+  emissions DateTime[] @default([])
+  failures DateTime[] @default([])
+  blockedUntil DateTime? @db.Timestamptz(3)
+  center Center @relation(fields: [centerId], references: [id], onDelete: Restrict)
+
+  @@id([centerId, scope])
 }

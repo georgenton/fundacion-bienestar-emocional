@@ -1,0 +1,69 @@
+.public-catalog .rights-entry, .entry-tools a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--j-brand-dark);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.public-rights {
+  display: grid;
+  gap: 18px;
+  max-width: 660px;
+  overflow-wrap: anywhere;
+  line-height: 1.52;
+  font-size: 17px;
+}
+.public-rights :is(h1, h2, p) { margin: 0; }
+.public-rights .entry-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.public-rights :is(form, article) {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  padding: clamp(14px, 4vw, 30px);
+  border-radius: 16px;
+  border: 1px solid var(--j-line);
+  background: var(--j-surface);
+}
+.public-rights fieldset { display: grid; gap: 17px; min-width: 0; border: none; padding: 0; margin: 0; }
+.public-rights legend { font-size: 20px; font-weight: 700; padding: 0 0 14px; }
+.public-rights label { display: grid; gap: 6px; font: inherit; font-weight: 600; color: var(--j-text); }
+.public-rights :is(input, textarea, select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  padding: 10px;
+  font: inherit;
+  font-weight: 400;
+  min-height: 46px;
+  border: 1px solid var(--j-control);
+  border-radius: 9px;
+  background: var(--j-surface);
+  color: var(--j-text);
+}
+.public-rights .public-other { grid-template-columns: 24px 1fr; gap: 10px; align-items: center; }
+.public-rights input[type=checkbox] { margin: 0; padding: 0; min-height: 0; width: 23px; height: 23px; }
+.public-rights :is(button, a) { min-height: 44px; max-width: 100%; white-space: normal; font-size: 16px; }
+.public-rights button { background: var(--j-brand-dark); color: white; }
+.public-rights .secondary { color: var(--j-text); background: var(--j-subtle); border: 1px solid var(--j-control); }
+.public-rights button:disabled { color: var(--j-muted); background: var(--j-subtle); }
+.public-rights small { font-size: 15px; color: var(--j-muted); }
+.public-rights [role=alert] { color: var(--j-error); border-left: 4px solid currentColor; padding-left: 12px; }
+.public-rights :focus-visible { outline: 3px solid var(--j-accent); outline-offset: 3px; }
+.public-rights .public-reference { font-size: clamp(18px, 3vw, 27px); letter-spacing: .02em; color: var(--j-brand-dark); }
+.public-rights dialog {
+  max-width: min(95vw, 460px);
+  border: 1px solid var(--j-line);
+  padding: 22px;
+  margin: auto;
+  border-radius: 16px;
+  color: var(--j-text);
+  background: var(--j-surface);
+}
+.public-rights dialog::backdrop { background: rgb(12 30 32 / 56%); }
+.public-rights dialog p { margin: 12px 0 20px; }
+@media(max-width: 460px) {
+  .public-rights { margin-top: 18px; gap: 14px; }
+  .public-rights form button { width: 100%; }
+}

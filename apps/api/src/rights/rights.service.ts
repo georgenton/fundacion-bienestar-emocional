@@ -6,7 +6,7 @@ import { AccessPolicyService } from "../access/access-policy.service.js";
 import { unavailable } from "../clinical/clinical-access.js";
 import { choice, instant, integer, invalid, object, text, uuid } from "../operations/input.js";
 
-const kinds = ["ACCESS", "RECTIFICATION", "ERASURE", "OBJECTION", "PORTABILITY", "RESTRICTION"] as const;
+export const kinds = ["ACCESS", "RECTIFICATION", "ERASURE", "OBJECTION", "PORTABILITY", "RESTRICTION"] as const;
 const assisted = ["IN_PERSON", "PHONE", "WRITTEN"] as const;
 const own = "rights:own";
 const { rightsIntake, rightsVerify } = capabilities;
@@ -18,13 +18,13 @@ const summary = {
   verifiedAt: true,
 } as const;
 
-function describe(data: Record<string, unknown>) {
+export function describe(data: Record<string, unknown>) {
   const description = text(data.description, 1, 1200);
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(description)) invalid();
   return { category: choice(data.category, kinds), description };
 }
 
-function name(value: unknown) {
+export function name(value: unknown) {
   const result = text(value, 2, 120);
   if (/[\u0000-\u001f<>]/.test(result)) invalid();
   return result;
@@ -67,7 +67,7 @@ function authorizeOwn() {
 }
 
 // Resolve the current local person, never a global account's historical person.
-function patient(db: Db, centerId: string, now: Date, by: { personId: string; accountId?: string }) {
+export function patient(db: Db, centerId: string, now: Date, by: { personId: string; accountId?: string }) {
   return db.centerMembership.findFirst({
     where: { ...centerMembershipScope(centerId), ...by, revokedAt: null,
       account: { status: "ACTIVE" }, person: { archivedAt: null, synthetic: true },
@@ -116,7 +116,7 @@ export class RightsService {
     const input = object(filters);
     const reference = input.reference ? text(input.reference, 1, 40).toUpperCase() : null;
     const category = input.category ? choice(input.category, kinds) : undefined;
-    const channel = input.channel ? choice(input.channel, [...assisted, "PORTAL"] as const) : undefined;
+    const channel = input.channel ? choice(input.channel, [...assisted, "PORTAL", "PUBLIC"] as const) : undefined;
     const state = input.state ? choice(input.state, ["PENDING", "VERIFIED"] as const) : undefined;
     const capability = personal ? own : rightsIntake;
     return this.run(actor, capability, async db => {
@@ -209,7 +209,7 @@ export class RightsService {
     const changing = { increment: 1 };
     let result;
     if (command.operation === "EDIT") {
-      if (record.channel === "PORTAL" || command.receivedAt > record.createdAt) invalid("RIGHTS_DATE");
+      if (record.channel === "PORTAL" || record.channel === "PUBLIC" || command.receivedAt > record.createdAt) invalid("RIGHTS_DATE");
       result = await db.rightsIntake.updateMany({ where: { ...where, verifiedAt: null },
         data: { category: command.category, description: command.description, receivedAt: command.receivedAt, revision: changing } });
     } else {
